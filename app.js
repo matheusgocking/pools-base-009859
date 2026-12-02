@@ -1,0 +1,504 @@
+'use strict';
+/* Pools na Base. Lê posições da Uniswap v3 na Base, mostra as opções e monta cada transação
+   para o dono confirmar na MetaMask. Sem dependências, sem servidor, sem guardar nada. */
+
+// ---------- contratos (conferidos em 02/12/2026 na documentação oficial) ----------
+// Uniswap: developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments e sdk-core/src/addresses.ts
+// USDC: developers.circle.com/stablecoins/usdc-contract-addresses ; WETH: docs.base.org (predeploy)
+const REDE = '0x2105'; // Base, 8453
+const C = {
+  NPM:     '0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1',
+  FACTORY: '0x33128a8fC17869897dcE68Ed026d694621f6FDfD',
+  ROUTER:  '0x2626664c2603336E57B271c5C0b26F421741e481',
+  QUOTER:  '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a',
+  WETH:    '0x4200000000000000000000000000000000000006',
+  USDC:    '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+};
+const NOME_CONTRATO = {
+  [C.NPM.toLowerCase()]: 'Uniswap v3, gerenciador de posições',
+  [C.ROUTER.toLowerCase()]: 'Uniswap, roteador de trocas (SwapRouter02)',
+  [C.WETH.toLowerCase()]: 'WETH, o ETH embrulhado da Base',
+  [C.USDC.toLowerCase()]: 'USDC, emitido pela Circle',
+};
+// seletores calculados por keccak256 da assinatura da função
+const S = {
+  balanceOf:'0x70a08231', tokenOfOwnerByIndex:'0x2f745c59', positions:'0x99fbab88', getPool:'0x1698ee82',
+  slot0:'0x3850c7bd', tickSpacing:'0xd0c93a7c', decimals:'0x313ce567', symbol:'0x95d89b41', allowance:'0xdd62ed3e',
+  approve:'0x095ea7b3', withdraw:'0x2e1a7d4d', multicall:'0xac9650d8', multicallPrazo:'0x5ae401dc',
+  decreaseLiquidity:'0x0c49ccbe', collect:'0xfc6f7865', mint:'0x88316456', refundETH:'0x12210e8a',
+  exactInputSingle:'0x04e45aaf', unwrapWETH9:'0x49404b7c', quote:'0xc6a5026a',
+};
+// o que cada contrato pode receber deste app (qualquer outra coisa é recusada antes da MetaMask)
+const PERMITIDO = {
+  [C.NPM.toLowerCase()]: [S.multicall, S.collect],
+  [C.ROUTER.toLowerCase()]: [S.multicallPrazo],
+  [C.WETH.toLowerCase()]: [S.withdraw],
+  [C.USDC.toLowerCase()]: [S.approve],
+};
+const QUEM_PODE_GASTAR = [C.NPM.toLowerCase(), C.ROUTER.toLowerCase()];
+const ESTE_CONTRATO = '0x0000000000000000000000000000000000000002'; // ADDRESS_THIS do SwapRouter02
+const MAX128 = (1n << 128n) - 1n;
+const RESERVA_ETH = 0.0015;
+const DESLIZE_TROCA = 0.005, DESLIZE_POSICAO = 0.01, DESVIO_MAX = 0.015;
+const FAIXAS = [
+  { id:'estreita', r:0.05, nome:'Estreita', txt:'Rende mais enquanto o preço fica nela, mas sai cedo e pede remanejamento com frequência.' },
+  { id:'media', r:0.10, nome:'Média', txt:'Meio-termo entre rendimento e tempo dentro da faixa.' },
+  { id:'larga', r:0.20, nome:'Larga', txt:'Rende menos por dia, mas sai bem menos e precisa de pouca atenção.' },
+];
+const RPCS = ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'];
+
+// ---------- utilidades ----------
+const $ = id => document.getElementById(id);
+const lc = s => (s || '').toLowerCase();
+const h64 = x => {
+  if (typeof x === 'string') return x.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+  let n = BigInt(x); if (n < 0n) n += 1n << 256n;
+  return n.toString(16).padStart(64, '0');
+};
+const palavras = r => { const w = (r || '0x').slice(2), o = []; for (let i = 0; i + 64 <= w.length; i += 64) o.push(w.slice(i, i + 64)); return o; };
+const uint = w => BigInt('0x' + (w || '0'));
+const int = w => { const n = uint(w); return n >= (1n << 255n) ? n - (1n << 256n) : n; };
+const end = w => '0x' + w.slice(24);
+const textoAbi = r => { try { const w = palavras(r); const n = Number(uint(w[1])); return decodeURIComponent(w.slice(2).join('').slice(0, n * 2).replace(/(..)/g, '%$1')); } catch (e) { return '?'; } };
+const fmt = (x, d = 2) => Number.isFinite(x) ? x.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—';
+const fmtQ = x => !Number.isFinite(x) ? '—' : x === 0 ? '0' : Math.abs(x) >= 10 ? fmt(x, 2) : Math.abs(x) >= 1 ? fmt(x, 4) : x.toLocaleString('pt-BR', { maximumSignificantDigits: 4 });
+const usd = x => 'US$ ' + fmt(x, 2);
+const brl = x => 'R$ ' + fmt(x, 2);
+const curto = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const lerNum = s => { s = String(s || '').trim().replace(/\s/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return Number.isFinite(n) ? n : 0; };
+const paraUnidade = (x, d) => { if (!(x > 0)) return 0n; const micro = BigInt(Math.floor(x * 1e6)); return d >= 6 ? micro * 10n ** BigInt(d - 6) : micro / 10n ** BigInt(6 - d); };
+const deUnidade = (b, d) => Number(b) / 10 ** d;
+const prazo = () => BigInt(Math.floor(Date.now() / 1000) + 600);
+
+// codificação de bytes[] (para multicall)
+function listaBytes(itens) {
+  const limpos = itens.map(x => x.replace(/^0x/, ''));
+  let cabeca = h64(limpos.length), corpo = '', pos = 32 * limpos.length;
+  for (const it of limpos) {
+    const pad = it + '0'.repeat((64 - (it.length % 64)) % 64);
+    cabeca += h64(pos);
+    corpo += h64(it.length / 2) + pad;
+    pos += 32 + pad.length / 2;
+  }
+  return cabeca + corpo;
+}
+const multicall = itens => S.multicall + h64(32) + listaBytes(itens);
+const multicallPrazo = itens => S.multicallPrazo + h64(prazo()) + h64(64) + listaBytes(itens);
+
+// ---------- rede ----------
+async function postar(corpo) {
+  let ultimo;
+  for (const url of RPCS) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    } catch (e) { ultimo = e; }
+  }
+  throw ultimo;
+}
+async function rpc(method, params) {
+  const r = await postar({ jsonrpc: '2.0', id: 1, method, params });
+  if (r.error) throw new Error(r.error.message || 'erro da rede');
+  return r.result;
+}
+async function lote(chamadas) { // [[para, dados], ...] -> resultados
+  const out = [];
+  for (let i = 0; i < chamadas.length; i += 10) {
+    const parte = chamadas.slice(i, i + 10);
+    const r = await postar(parte.map((c, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_call', params: [{ to: c[0], data: c[1] }, 'latest'] })));
+    if (!Array.isArray(r)) throw new Error('resposta inesperada da rede');
+    r.sort((a, b) => a.id - b.id).forEach(x => { if (x.error) throw new Error(x.error.message); out.push(x.result); });
+  }
+  return out;
+}
+const chamar = (para, dados, de, valor) => rpc('eth_call', [{ to: para, data: dados, ...(de ? { from: de } : {}), ...(valor ? { value: '0x' + valor.toString(16) } : {}) }, 'latest']);
+
+// ---------- estado ----------
+const E = { conta: null, soLeitura: false, eth: null, usdBrl: null, pools: {}, saldo: null, posicoes: [], antes: {}, tokens: {} };
+E.tokens[lc(C.WETH)] = { sim: 'ETH', d: 18 };
+E.tokens[lc(C.USDC)] = { sim: 'USDC', d: 6 };
+
+async function lerCoinbase() {
+  const r = await fetch('https://api.coinbase.com/v2/exchange-rates?currency=ETH');
+  const j = await r.json();
+  E.eth = parseFloat(j.data.rates.USD);
+  E.usdBrl = parseFloat(j.data.rates.BRL) / E.eth;
+}
+async function lerPools() {
+  for (const fee of [500, 3000]) {
+    const [p] = await lote([[C.FACTORY, S.getPool + h64(C.WETH) + h64(C.USDC) + h64(fee)]]);
+    const ender = end(palavras(p)[0]);
+    const [s0, ts] = await lote([[ender, S.slot0], [ender, S.tickSpacing]]);
+    const w = palavras(s0), sqrtX96 = uint(w[0]), tick = Number(int(w[1]));
+    const sp = Number(sqrtX96) / 2 ** 96; // raiz do preço em unidades brutas (USDC bruto por WETH bruto)
+    E.pools[fee] = { fee, end: ender, sp, tick, espaco: Number(int(palavras(ts)[0])), preco: sp * sp * 1e12 };
+  }
+}
+async function lerSaldos() {
+  const eu = h64(E.conta);
+  const [weth, usdc, aNpm, aRouter] = await lote([[C.WETH, S.balanceOf + eu], [C.USDC, S.balanceOf + eu], [C.USDC, S.allowance + eu + h64(C.NPM)], [C.USDC, S.allowance + eu + h64(C.ROUTER)]]);
+  const eth = BigInt(await rpc('eth_getBalance', [E.conta, 'latest']));
+  E.saldo = { eth, weth: uint(palavras(weth)[0]), usdc: uint(palavras(usdc)[0]), aprovNpm: uint(palavras(aNpm)[0]), aprovRouter: uint(palavras(aRouter)[0]) };
+}
+async function infoToken(t) {
+  if (E.tokens[lc(t)]) return E.tokens[lc(t)];
+  const [s, d] = await lote([[t, S.symbol], [t, S.decimals]]);
+  return (E.tokens[lc(t)] = { sim: textoAbi(s).slice(0, 12), d: Number(uint(palavras(d)[0])) });
+}
+function quantias(L, sp, tl, tu) { // quantias brutas de uma liquidez L
+  const sa = 1.0001 ** (tl / 2), sb = 1.0001 ** (tu / 2);
+  if (sp <= sa) return [L * (sb - sa) / (sa * sb), 0];
+  if (sp >= sb) return [0, L * (sb - sa)];
+  return [L * (sb - sp) / (sp * sb), L * (sp - sa)];
+}
+async function lerPosicao(id) {
+  const [pr] = await lote([[C.NPM, S.positions + h64(id)]]);
+  const w = palavras(pr);
+  const t0 = end(w[2]), t1 = end(w[3]), fee = Number(uint(w[4])), tl = Number(int(w[5])), tu = Number(int(w[6])), L = uint(w[7]);
+  const [pa] = await lote([[C.FACTORY, S.getPool + h64(t0) + h64(t1) + h64(fee)]]);
+  const pool = end(palavras(pa)[0]);
+  const [s0] = await lote([[pool, S.slot0]]);
+  const ws = palavras(s0), sp = Number(uint(ws[0])) / 2 ** 96, tick = Number(int(ws[1]));
+  const i0 = await infoToken(t0), i1 = await infoToken(t1);
+  const [b0, b1] = quantias(Number(L), sp, tl, tu);
+  let taxa0 = 0, taxa1 = 0;
+  try {
+    const r = await chamar(C.NPM, S.collect + h64(id) + h64(E.conta) + h64(MAX128) + h64(MAX128), E.conta);
+    const wr = palavras(r); taxa0 = deUnidade(uint(wr[0]), i0.d); taxa1 = deUnidade(uint(wr[1]), i1.d);
+  } catch (e) { /* sem taxas legíveis */ }
+  const escala = 10 ** (i0.d - i1.d), preco = t => 1.0001 ** t * escala;
+  return { id, t0, t1, i0, i1, fee, tl, tu, L, pool, sp, tick, a0: b0 / 10 ** i0.d, a1: b1 / 10 ** i1.d, taxa0, taxa1,
+    p: sp * sp * escala, pa: preco(tl), pb: preco(tu), dentro: tick >= tl && tick < tu, acima: tick >= tu };
+}
+async function lerPosicoes() {
+  const eu = h64(E.conta);
+  const [bal] = await lote([[C.NPM, S.balanceOf + eu]]);
+  const n = Math.min(Number(uint(palavras(bal)[0])), 80);
+  const ids = n ? (await lote(Array.from({ length: n }, (_, i) => [C.NPM, S.tokenOfOwnerByIndex + eu + h64(i)]))).map(r => uint(palavras(r)[0])) : [];
+  const brutos = ids.length ? await lote(ids.map(id => [C.NPM, S.positions + h64(id)])) : [];
+  const abertas = ids.filter((id, i) => { const w = palavras(brutos[i]); return w.length > 11 && (uint(w[7]) > 0n || uint(w[10]) > 0n || uint(w[11]) > 0n); });
+  const out = [];
+  for (const id of abertas) out.push(await lerPosicao(id));
+  // exemplo para ver o desenho: ?posicao=<número> mostra uma posição de outra carteira, só no modo de leitura
+  const ex = new URLSearchParams(location.search).get('posicao');
+  if (E.soLeitura && /^\d{1,9}$/.test(ex || '')) { const y = await lerPosicao(BigInt(ex)); y.exemplo = true; out.push(y); }
+  return out;
+}
+const valorUsd = (sim, q) => sim === 'USDC' ? q : sim === 'ETH' ? q * E.eth : NaN;
+
+// ---------- desenho ----------
+function desenharMercado() {
+  const p5 = E.pools[500];
+  const desvio = p5 && E.eth ? p5.preco / E.eth - 1 : NaN;
+  const ok = Math.abs(desvio) <= DESVIO_MAX;
+  $('mercado').innerHTML = `
+    <div class="linha"><span>ETH agora</span><b>${usd(E.eth)} <span class="suave">(${brl(E.eth * E.usdBrl)})</span></b></div>
+    <div class="linha"><span>Preço na pool de 0,05%</span><b>${usd(p5 && p5.preco)} <span class="${ok ? 'ok' : 'alerta'}">${ok ? 'confere com a Coinbase' : 'longe da Coinbase: ações bloqueadas'}</span></b></div>`;
+}
+function regua(x) {
+  const lo = Math.min(x.pa, x.p) , hi = Math.max(x.pb, x.p), m = (hi - lo) * 0.25 || x.p * 0.05;
+  const a = lo - m, b = hi + m, pos = v => ((v - a) / (b - a) * 100).toFixed(2) + '%';
+  return `<div class="regua ${x.dentro ? '' : 'fora'}" role="img" aria-label="Faixa de ${fmt(x.pa, 2)} a ${fmt(x.pb, 2)}, preço agora ${fmt(x.p, 2)}">
+    <div class="trilho"></div>
+    <div class="banda" data-esq="${pos(x.pa)}" data-larg="${((x.pb - x.pa) / (b - a) * 100).toFixed(2)}%"></div>
+    <div class="agulha" data-esq="${pos(x.p)}"><span>${fmt(x.p, 2)}</span></div>
+    <div class="lim" data-esq="${pos(x.pa)}">${fmt(x.pa, 2)}</div>
+    <div class="lim" data-esq="${pos(x.pb)}">${fmt(x.pb, 2)}</div>
+  </div>`;
+}
+// a política de segurança da página proíbe estilo escrito no HTML; as posições entram por aqui
+function posicionar(raiz) {
+  raiz.querySelectorAll('[data-esq]').forEach(el => { el.style.left = el.dataset.esq; if (el.dataset.larg) el.style.width = el.dataset.larg; });
+}
+function desenharPosicoes() {
+  const el = $('posicoes');
+  if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver as suas posições na Uniswap.</p>'; return; }
+  if (!E.posicoes.length) { el.innerHTML = '<p>Nenhuma posição aberta na Uniswap v3 da Base. Para abrir uma, use a parte de baixo da página.</p>'; return; }
+  el.innerHTML = E.posicoes.map(x => {
+    const s0 = x.i0.sim, s1 = x.i1.sim;
+    const v = valorUsd(s0, x.a0) + valorUsd(s1, x.a1), vt = valorUsd(s0, x.taxa0) + valorUsd(s1, x.taxa1);
+    const estado = x.dentro
+      ? `<span class="estado ok">Rendendo.</span> O preço está dentro da faixa. Falta ${fmt((x.pb / x.p - 1) * 100, 1)}% para sair por cima e ${fmt((1 - x.pa / x.p) * 100, 1)}% por baixo.`
+      : x.acima
+        ? `<span class="estado alerta">Parada.</span> O ${esc(s0)} subiu acima do teto da faixa. A posição virou toda ${esc(s1)} e não rende taxas enquanto o preço não voltar.`
+        : `<span class="estado alerta">Parada.</span> O ${esc(s0)} caiu abaixo do piso da faixa. A posição virou toda ${esc(s0)} e não rende taxas enquanto o preço não voltar.`;
+    const opcoes = x.dentro ? '' : `<ul class="opcoes">
+      <li><b>Esperar o preço voltar.</b> Não custa nada, mas não rende e fica tudo numa moeda só. Faz sentido se você acha que o preço volta para a faixa.</li>
+      <li><b>Remanejar.</b> Tira tudo e abre uma faixa nova em volta do preço de hoje. Volta a render, mas a perda de ter virado uma moeda só fica realizada, e há o custo de uma troca (0,05%).</li>
+      <li><b>Tirar tudo.</b> As moedas voltam para a carteira como estão agora. Para de render e para de correr o risco da pool.</li></ul>`;
+    const leitura = E.soLeitura ? 'disabled' : '';
+    return `<article class="posicao" data-id="${x.id}">
+      <div class="cab"><h3>${esc(s0)} com ${esc(s1)}, taxa ${fmt(x.fee / 10000, 2)}%</h3><span class="suave peq">posição nº ${x.id}${x.exemplo ? ', exemplo de outra carteira' : ''}</span></div>
+      <p>${estado}</p>
+      ${x.L > 0n ? regua(x) : ''}
+      <div class="linha"><span>Valor agora</span><b>${usd(v)} <span class="suave">(${brl(v * E.usdBrl)})</span></b></div>
+      <div class="linha"><span>Na posição</span><b>${fmtQ(x.a0)} ${esc(s0)} e ${fmtQ(x.a1)} ${esc(s1)}</b></div>
+      <div class="linha"><span>Taxas para coletar</span><b>${fmtQ(x.taxa0)} ${esc(s0)} e ${fmtQ(x.taxa1)} ${esc(s1)} <span class="suave">(${usd(vt)})</span></b></div>
+      ${opcoes}
+      <div class="acoes">
+        <button data-acao="coletar" ${leitura || !(vt > 0.01) ? 'disabled' : ''}>Coletar taxas</button>
+        <button data-acao="remanejar" ${leitura || x.L === 0n ? 'disabled' : ''}>Remanejar</button>
+        <button data-acao="tirar" ${leitura || x.L === 0n ? 'disabled' : ''}>Tirar tudo</button>
+      </div>
+      <div class="fluxo"></div>
+    </article>`;
+  }).join('');
+  posicionar(el);
+}
+function desenharSaldos() {
+  const el = $('saldos');
+  if (!E.saldo) { el.innerHTML = '<p class="suave">Conecte a carteira para ver o saldo disponível.</p>'; return; }
+  const eth = deUnidade(E.saldo.eth, 18), weth = deUnidade(E.saldo.weth, 18), usdc = deUnidade(E.saldo.usdc, 6);
+  el.innerHTML = `<div class="linha"><span>Disponível na Base</span><b>${fmtQ(eth)} ETH, ${fmtQ(weth)} WETH e ${fmtQ(usdc)} USDC</b></div>`;
+  if (!$('qEth').dataset.mexido) $('qEth').value = fmtQ(Math.max(0, eth - RESERVA_ETH) + weth).replace(/\s/g, '');
+  if (!$('qUsdc').dataset.mexido) $('qUsdc').value = fmt(usdc, 2);
+}
+function desenharFaixas() {
+  const fee = +document.querySelector('input[name=pool]:checked').value, p = E.pools[fee] ? E.pools[fee].preco : E.eth;
+  const atual = (document.querySelector('input[name=faixa]:checked') || {}).value || 'media';
+  $('escolhaFaixa').innerHTML = FAIXAS.map(f => `<label><input type="radio" name="faixa" value="${f.id}" ${f.id === atual ? 'checked' : ''}><span><b>${f.nome}, ${fmt(f.r * 100, 0)}% para cada lado</b>${p ? ` <span class="suave">(de ${usd(p * (1 - f.r))} a ${usd(p * (1 + f.r))})</span>` : ''}<br><span class="suave peq">${f.txt}</span></span></label>`).join('');
+}
+
+// ---------- plano de abertura ----------
+function planejar() {
+  const fee = +document.querySelector('input[name=pool]:checked').value;
+  const faixa = FAIXAS.find(f => f.id === (document.querySelector('input[name=faixa]:checked') || {}).value) || FAIXAS[1];
+  const pool = E.pools[fee];
+  if (!pool || !E.saldo) return null;
+  const P = pool.preco, ln = Math.log(1.0001);
+  const tl = Math.floor(Math.log(P * (1 - faixa.r) / 1e12) / ln / pool.espaco) * pool.espaco;
+  const tu = Math.ceil(Math.log(P * (1 + faixa.r) / 1e12) / ln / pool.espaco) * pool.espaco;
+  const sp = pool.sp, sa = 1.0001 ** (tl / 2), sb = 1.0001 ** (tu / 2);
+  const a0h = (sb - sp) / (sp * sb) / 1e18, a1h = (sp - sa) / 1e6;
+  const fracUsdc = a1h / (a0h * P + a1h);
+  const ethLivre = Math.max(0, deUnidade(E.saldo.eth, 18) - RESERVA_ETH), weth = deUnidade(E.saldo.weth, 18), usdcTem = deUnidade(E.saldo.usdc, 6);
+  const eth = Math.min(lerNum($('qEth').value), ethLivre + weth), usdc = Math.min(lerNum($('qUsdc').value), usdcTem);
+  const V = eth * P + usdc, alvoU = fracUsdc * V, dif = usdc - alvoU;
+  let troca = null, eth2 = eth, usdc2 = usdc;
+  if (dif > 1) { troca = { de: 'USDC', q: dif }; eth2 = eth + dif / P * (1 - fee / 1e6 - 0.0005 - DESLIZE_TROCA); usdc2 = alvoU; }
+  else if (dif < -1) { const q = -dif / P; troca = { de: 'ETH', q }; usdc2 = usdc + q * P * (1 - 0.0005 - DESLIZE_TROCA); eth2 = eth - q; }
+  const converter = Math.max(0, eth - ethLivre); // WETH que precisa virar ETH
+  return { fee, faixa, P, tl, tu, eth, usdc, V, troca, eth2, usdc2, converter, pa: 1.0001 ** tl * 1e12, pb: 1.0001 ** tu * 1e12 };
+}
+function desenharPlano() {
+  const el = $('plano');
+  const pl = planejar();
+  if (!pl) { el.innerHTML = ''; return; }
+  if (pl.V < 5) { el.innerHTML = '<p class="aviso">Ponha pelo menos o equivalente a US$ 5 para a posição valer as taxas da rede.</p>'; return; }
+  const passos = [];
+  if (pl.converter > 0) passos.push(`Converter ${fmtQ(pl.converter)} WETH em ETH.`);
+  if (pl.troca && pl.troca.de === 'USDC') { passos.push(`Permitir que o roteador da Uniswap use exatamente ${fmt(pl.troca.q, 2)} USDC.`); passos.push(`Trocar ${fmt(pl.troca.q, 2)} USDC por ETH, para ficar na proporção que a faixa pede.`); }
+  if (pl.troca && pl.troca.de === 'ETH') passos.push(`Trocar ${fmtQ(pl.troca.q)} ETH por USDC, para ficar na proporção que a faixa pede.`);
+  if (pl.usdc2 > 0) passos.push('Permitir que o gerenciador de posições da Uniswap use exatamente o USDC do depósito.');
+  passos.push(`Abrir a posição com cerca de ${fmtQ(pl.eth2)} ETH e ${fmt(pl.usdc2, 2)} USDC.`);
+  el.innerHTML = `
+    <div class="nota-bloco">
+      <p>Faixa de <b>${usd(pl.pa)}</b> a <b>${usd(pl.pb)}</b> por ETH, com o ETH a ${usd(pl.P)} agora. Total de cerca de ${usd(pl.V)} (${brl(pl.V * E.usdBrl)}).</p>
+      <p class="suave peq">Se o ETH sair dessa faixa, a posição para de render e vira uma moeda só: toda ETH se cair, toda USDC se subir.</p>
+    </div>
+    <p class="peq">Serão ${passos.length} assinaturas na MetaMask, uma por vez:</p>
+    <ol class="passos">${passos.map(p => `<li>${p}</li>`).join('')}</ol>
+    <div class="acoes"><button class="principal" id="btnAbrir" ${E.soLeitura || !E.conta ? 'disabled' : ''}>Começar a abrir a posição</button></div>
+    <div class="fluxo" id="fluxoAbrir"></div>`;
+}
+
+// ---------- segurança antes de assinar ----------
+function validar(tx) {
+  if (lc(tx.from) !== lc(E.conta)) throw new Error('A transação não sai da carteira conectada.');
+  const permitidos = PERMITIDO[lc(tx.to)];
+  if (!permitidos) throw new Error('Contrato fora da lista do app: ' + tx.to);
+  const sel = tx.data.slice(0, 10);
+  if (!permitidos.includes(sel)) throw new Error('Função não permitida para este contrato.');
+  if (sel === S.approve) {
+    const quem = '0x' + tx.data.slice(34, 74), quanto = BigInt('0x' + tx.data.slice(74, 138));
+    if (!QUEM_PODE_GASTAR.includes(lc(quem))) throw new Error('Permissão para um contrato fora da lista.');
+    if (quanto >= MAX128) throw new Error('Permissão ilimitada recusada.');
+  }
+  if (tx.value > 0n && ![lc(C.NPM), lc(C.ROUTER)].includes(lc(tx.to))) throw new Error('Envio de ETH para contrato não previsto.');
+  if ([lc(C.NPM), lc(C.ROUTER)].includes(lc(tx.to)) && !tx.data.toLowerCase().includes(h64(E.conta))) throw new Error('A carteira conectada não aparece como quem recebe.');
+}
+async function conferirPreco() {
+  await lerCoinbase(); await lerPools();
+  const desvio = Math.abs(E.pools[500].preco / E.eth - 1);
+  if (desvio > DESVIO_MAX) throw new Error(`O preço da pool está ${fmt(desvio * 100, 1)}% longe da Coinbase. Ações bloqueadas até voltar ao normal.`);
+}
+async function enviar(tx, aoEnviar) {
+  validar(tx);
+  const rede = await window.ethereum.request({ method: 'eth_chainId' });
+  if (rede !== REDE) throw new Error('A MetaMask não está na rede Base. Troque a rede e tente de novo.');
+  const valorHex = '0x' + (tx.value || 0n).toString(16);
+  try { await rpc('eth_estimateGas', [{ from: tx.from, to: tx.to, data: tx.data, value: valorHex }]); }
+  catch (e) { throw new Error('A simulação falhou, nada foi enviado. Motivo: ' + e.message); }
+  let hash;
+  try { hash = await window.ethereum.request({ method: 'eth_sendTransaction', params: [{ from: tx.from, to: tx.to, data: tx.data, value: valorHex }] }); }
+  catch (e) { throw new Error(e && e.code === 4001 ? 'Você recusou na MetaMask. Nada foi enviado.' : 'A MetaMask devolveu um erro: ' + (e.message || e)); }
+  aoEnviar && aoEnviar(hash);
+  for (let i = 0; i < 90; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    const rec = await rpc('eth_getTransactionReceipt', [hash]).catch(() => null);
+    if (rec) { if (rec.status === '0x1') return hash; throw new Error('A transação foi registrada, mas falhou na rede. Nada mudou além da taxa da rede.'); }
+  }
+  throw new Error('A rede está demorando. Confira a transação no Basescan antes de tentar de novo.');
+}
+
+// ---------- executor de passos ----------
+function rodarPassos(alvo, passos, aoTerminar) {
+  let i = 0; E.fluxoAtivo = true;
+  const desenhar = (msg, classe) => {
+    alvo.innerHTML = `<ol class="passos">${passos.map((p, k) => `<li class="${k < i ? 'feito' : k === i ? 'atual' : ''}"><b>${esc(p.titulo)}</b><br><span class="peq">${esc(p.oque)}</span><br><span class="contrato">Na MetaMask deve aparecer: ${esc(NOME_CONTRATO[lc(p.para)] || p.para)}, ${esc(p.para)}${p.valorTxt ? ', enviando ' + esc(p.valorTxt) : ', sem enviar ETH'}.</span></li>`).join('')}</ol>
+      ${msg ? `<p class="${classe || ''}">${msg}</p>` : ''}
+      <div class="acoes">${i < passos.length ? `<button class="principal" data-passo>Assinar o passo ${i + 1} de ${passos.length}</button><button data-cancelar>Parar aqui</button>` : ''}</div>`;
+    const b = alvo.querySelector('[data-passo]');
+    if (b) b.onclick = executar;
+    const c = alvo.querySelector('[data-cancelar]');
+    if (c) c.onclick = () => { E.fluxoAtivo = false; alvo.innerHTML = '<p class="suave">Parado. Os passos já assinados continuam valendo; nada mais será enviado.</p>'; atualizar(); };
+  };
+  const executar = async () => {
+    const b = alvo.querySelector('[data-passo]'); b.disabled = true; b.textContent = 'Simulando…';
+    try {
+      await conferirPreco();
+      const tx = await passos[i].montar();
+      if (tx) await enviar({ from: E.conta, ...tx }, hash => { b.textContent = 'Esperando a rede confirmar…'; });
+      i++;
+      if (i >= passos.length) { E.fluxoAtivo = false; desenhar('Pronto. Tudo foi confirmado na rede.', 'ok'); aoTerminar && aoTerminar(); await atualizar(); return; }
+      desenhar(tx ? 'Passo confirmado na rede.' : 'Este passo não foi necessário.', 'ok');
+    } catch (e) { desenhar(esc(e.message), 'alerta'); }
+  };
+  desenhar();
+}
+const passoAprovar = (quem, quanto, onde) => ({
+  titulo: `Permitir o uso de ${fmt(deUnidade(quanto, 6), 2)} USDC`, oque: `Dá ao ${onde} permissão para usar exatamente esse valor, nem um centavo a mais.`,
+  para: C.USDC, montar: async () => { await lerSaldos(); const ja = quem === C.NPM ? E.saldo.aprovNpm : E.saldo.aprovRouter; return ja >= quanto ? null : { to: C.USDC, data: S.approve + h64(quem) + h64(quanto), value: 0n }; }
+});
+
+// ---------- ações ----------
+function acaoTirar(x, alvo, depois) {
+  const passos = [{
+    titulo: 'Tirar toda a liquidez e coletar as taxas', oque: `As moedas da posição nº ${x.id} e as taxas voltam para a sua carteira (o ETH volta como WETH).`,
+    para: C.NPM, montar: async () => {
+      const y = await lerPosicao(x.id);
+      const [b0, b1] = quantias(Number(y.L), y.sp, y.tl, y.tu);
+      const min0 = BigInt(Math.floor(b0 * (1 - DESLIZE_POSICAO))), min1 = BigInt(Math.floor(b1 * (1 - DESLIZE_POSICAO)));
+      const tirar = S.decreaseLiquidity + h64(y.id) + h64(y.L) + h64(min0) + h64(min1) + h64(prazo());
+      const coletar = S.collect + h64(y.id) + h64(E.conta) + h64(MAX128) + h64(MAX128);
+      return { to: C.NPM, data: multicall([tirar, coletar]), value: 0n };
+    }
+  }];
+  rodarPassos(alvo, passos, depois);
+}
+function acaoColetar(x, alvo) {
+  rodarPassos(alvo, [{ titulo: 'Coletar as taxas', oque: 'As taxas ganhas vão para a sua carteira. A posição continua aberta.', para: C.NPM,
+    montar: async () => ({ to: C.NPM, data: S.collect + h64(x.id) + h64(E.conta) + h64(MAX128) + h64(MAX128), value: 0n }) }]);
+}
+async function cotar(de, para, quanto) {
+  const r = await chamar(C.QUOTER, S.quote + h64(de) + h64(para) + h64(quanto) + h64(500) + h64(0));
+  return uint(palavras(r)[0]);
+}
+function acaoAbrir() {
+  const pl = planejar(); if (!pl) return;
+  const ctx = {};
+  const passos = [];
+  if (pl.converter > 0) passos.push({ titulo: `Converter ${fmtQ(pl.converter)} WETH em ETH`, oque: 'O WETH vira ETH comum na sua carteira, na proporção de um para um.', para: C.WETH,
+    montar: async () => { await lerSaldos(); const q = paraUnidade(pl.converter, 18); return { to: C.WETH, data: S.withdraw + h64(q > E.saldo.weth ? E.saldo.weth : q), value: 0n }; } });
+  if (pl.troca && pl.troca.de === 'USDC') {
+    const q = paraUnidade(pl.troca.q, 6);
+    passos.push(passoAprovar(C.ROUTER, q, 'roteador de trocas da Uniswap'));
+    passos.push({ titulo: `Trocar ${fmt(pl.troca.q, 2)} USDC por ETH`, oque: 'Troca na pool de 0,05%, aceitando no máximo 0,5% de variação. O ETH cai direto na sua carteira.', para: C.ROUTER,
+      montar: async () => { const sai = await cotar(C.USDC, C.WETH, q), min = sai * 995n / 1000n;
+        return { to: C.ROUTER, data: multicallPrazo([S.exactInputSingle + h64(C.USDC) + h64(C.WETH) + h64(500) + h64(ESTE_CONTRATO) + h64(q) + h64(min) + h64(0), S.unwrapWETH9 + h64(min) + h64(E.conta)]), value: 0n }; } });
+  }
+  if (pl.troca && pl.troca.de === 'ETH') {
+    const q = paraUnidade(pl.troca.q, 18);
+    passos.push({ titulo: `Trocar ${fmtQ(pl.troca.q)} ETH por USDC`, oque: 'Troca na pool de 0,05%, aceitando no máximo 0,5% de variação. O USDC cai direto na sua carteira.', para: C.ROUTER, valorTxt: fmtQ(pl.troca.q) + ' ETH',
+      montar: async () => { const sai = await cotar(C.WETH, C.USDC, q), min = sai * 995n / 1000n;
+        return { to: C.ROUTER, data: multicallPrazo([S.exactInputSingle + h64(C.WETH) + h64(C.USDC) + h64(500) + h64(E.conta) + h64(q) + h64(min) + h64(0)]), value: q }; } });
+  }
+  if (pl.usdc2 > 0) passos.push({ ...passoAprovar(C.NPM, paraUnidade(pl.usdc2, 6), 'gerenciador de posições da Uniswap'),
+    montar: async () => { await lerSaldos(); ctx.u = paraUnidade(pl.usdc2, 6); if (ctx.u > E.saldo.usdc) ctx.u = E.saldo.usdc; return E.saldo.aprovNpm >= ctx.u ? null : { to: C.USDC, data: S.approve + h64(C.NPM) + h64(ctx.u), value: 0n }; } });
+  passos.push({ titulo: 'Abrir a posição', oque: `Deposita ETH e USDC na faixa de ${usd(pl.pa)} a ${usd(pl.pb)}, aceitando no máximo 1% de variação. A posição fica no seu nome.`, para: C.NPM, valorTxt: 'o ETH do depósito',
+    montar: async () => {
+      await lerSaldos();
+      const pool = E.pools[pl.fee], sp = pool.sp, sa = 1.0001 ** (pl.tl / 2), sb = 1.0001 ** (pl.tu / 2);
+      if (!(pool.tick >= pl.tl && pool.tick < pl.tu)) throw new Error('O preço saiu da faixa planejada enquanto você assinava. Recomece o plano.');
+      let e = paraUnidade(pl.eth2, 18); const livre = E.saldo.eth - paraUnidade(RESERVA_ETH, 18); if (e > livre) e = livre;
+      let u = ctx.u !== undefined ? ctx.u : paraUnidade(pl.usdc2, 6); if (u > E.saldo.usdc) u = E.saldo.usdc;
+      if (e <= 0n && u <= 0n) throw new Error('Não há saldo para depositar.');
+      const L0 = Number(e) * sp * sb / (sb - sp), L1 = Number(u) / (sp - sa), L = Math.min(L0, L1);
+      const [x0, x1] = quantias(L, sp, pl.tl, pl.tu);
+      const m0 = BigInt(Math.floor(x0 * (1 - DESLIZE_POSICAO))), m1 = BigInt(Math.floor(x1 * (1 - DESLIZE_POSICAO)));
+      const mint = S.mint + h64(C.WETH) + h64(C.USDC) + h64(pl.fee) + h64(pl.tl) + h64(pl.tu) + h64(e) + h64(u) + h64(m0) + h64(m1) + h64(E.conta) + h64(prazo());
+      return { to: C.NPM, data: multicall([mint, S.refundETH]), value: e };
+    } });
+  rodarPassos($('fluxoAbrir'), passos, () => { $('qEth').dataset.mexido = ''; $('qUsdc').dataset.mexido = ''; });
+}
+
+// ---------- ciclo ----------
+let lendo = false;
+async function atualizar() {
+  if (lendo) return; lendo = true;
+  try {
+    await lerCoinbase(); await lerPools(); desenharMercado(); if (!E.fluxoAtivo) desenharFaixas();
+    if (E.conta) {
+      await lerSaldos();
+      E.posicoes = await lerPosicoes();
+      avisarSeSaiu();
+    }
+    if (!E.fluxoAtivo) { desenharPosicoes(); desenharSaldos(); desenharPlano(); } // não apaga passos em andamento
+    $('ultima').textContent = 'Última leitura às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '. A página relê sozinha a cada 5 minutos enquanto estiver aberta.';
+  } catch (e) {
+    $('ultima').innerHTML = '<span class="alerta">Não consegui ler a rede agora: ' + esc(e.message) + '. Tento de novo em 5 minutos.</span>';
+  } finally { lendo = false; }
+}
+function avisarSeSaiu() {
+  for (const x of E.posicoes) {
+    const antes = E.antes[x.id];
+    if (antes === true && !x.dentro && 'Notification' in window && Notification.permission === 'granted')
+      new Notification('Posição fora da faixa', { body: `A posição nº ${x.id} saiu da faixa e parou de render. Abra o app para ver as opções.` });
+    E.antes[x.id] = x.dentro;
+  }
+}
+function mostrarConta() {
+  $('conta').textContent = E.conta ? (E.soLeitura ? 'Só leitura: ' : 'Conectada: ') + curto(E.conta) + ', rede Base.' : 'Carteira não conectada.';
+  $('btnConectar').hidden = !!E.conta && !E.soLeitura;
+}
+async function conectar() {
+  if (!window.ethereum) { $('conta').textContent = 'MetaMask não encontrada. Abra este link no navegador com a extensão, ou no navegador do app MetaMask no celular.'; return; }
+  try {
+    const contas = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    const rede = await window.ethereum.request({ method: 'eth_chainId' });
+    if (rede !== REDE) await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: REDE }] });
+    E.conta = contas[0]; E.soLeitura = false; mostrarConta(); atualizar();
+  } catch (e) { $('conta').textContent = e && e.code === 4001 ? 'Conexão recusada na MetaMask.' : 'Não deu para conectar: ' + (e.message || e); }
+}
+function ligar() {
+  const q = new URLSearchParams(location.search).get('conta');
+  if (q && /^0x[0-9a-fA-F]{40}$/.test(q)) { E.conta = q; E.soLeitura = true; }
+  $('btnConectar').onclick = conectar;
+  $('btnAtualizar').onclick = atualizar;
+  $('btnAvisos').onclick = async () => {
+    if (!('Notification' in window)) { $('ultima').textContent = 'Este navegador não mostra avisos.'; return; }
+    const r = await Notification.requestPermission();
+    $('btnAvisos').textContent = r === 'granted' ? 'Avisos ligados nesta aba' : 'Avisos recusados pelo navegador';
+  };
+  document.addEventListener('input', ev => { if (ev.target.id === 'qEth' || ev.target.id === 'qUsdc') { ev.target.dataset.mexido = '1'; desenharPlano(); } });
+  document.addEventListener('change', ev => { if (ev.target.name === 'pool') { desenharFaixas(); desenharPlano(); } if (ev.target.name === 'faixa') desenharPlano(); });
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.id === 'btnAbrir') { acaoAbrir(); return; }
+    const art = b.closest('.posicao'); if (!art || !b.dataset.acao) return;
+    const x = E.posicoes.find(p => String(p.id) === art.dataset.id), alvo = art.querySelector('.fluxo');
+    if (b.dataset.acao === 'coletar') acaoColetar(x, alvo);
+    if (b.dataset.acao === 'tirar') acaoTirar(x, alvo);
+    if (b.dataset.acao === 'remanejar') acaoTirar(x, alvo, () => { $('abrir').scrollIntoView({ behavior: 'auto' }); $('ultima').textContent = 'Liquidez tirada. Agora escolha a faixa nova em "Abrir uma posição".'; });
+  });
+  if (window.ethereum) {
+    if (!E.soLeitura) window.ethereum.request({ method: 'eth_accounts' }).then(c => { if (c && c[0]) { E.conta = c[0]; mostrarConta(); atualizar(); } }).catch(() => {});
+    window.ethereum.on && window.ethereum.on('accountsChanged', c => { E.conta = c[0] || null; E.posicoes = []; E.saldo = null; mostrarConta(); atualizar(); });
+    window.ethereum.on && window.ethereum.on('chainChanged', () => atualizar());
+  }
+  mostrarConta(); atualizar();
+  setInterval(atualizar, 5 * 60 * 1000);
+}
+document.addEventListener('DOMContentLoaded', ligar);
