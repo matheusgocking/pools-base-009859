@@ -136,6 +136,19 @@ async function lerPools() {
     E.pools[fee] = { fee, end: ender, sp, tick, espaco: Number(int(palavras(ts)[0])), preco: sp * sp * 1e12 };
   }
 }
+// taxas pagas por unidade de liquidez nos últimos 7 dias, pelo contador da própria pool (feeGrowthGlobal)
+async function lerRendimento() {
+  if (E.rend && Date.now() - E.rend.quando < 3600e3) return;
+  const bloco = BigInt(await rpc('eth_blockNumber', [])), antes = '0x' + (bloco - 302400n).toString(16); // 7 dias de blocos de 2 s
+  const r = {};
+  for (const fee of [500, 3000]) {
+    const p = E.pools[fee].end, ler = async (sel, b) => uint(palavras(await rpc('eth_call', [{ to: p, data: sel }, b]))[0]);
+    const d0 = await ler('0xf3058399', 'latest') - await ler('0xf3058399', antes);
+    const d1 = await ler('0x46141319', 'latest') - await ler('0x46141319', antes);
+    r[fee] = (Number(d0) / 2 ** 128 / 1e18 * E.eth + Number(d1) / 2 ** 128 / 1e6) / 7; // US$ por unidade de liquidez por dia
+  }
+  E.rend = { quando: Date.now(), r };
+}
 async function lerSaldos() {
   const eu = h64(E.conta);
   const [weth, usdc, aNpm, aRouter] = await lote([[C.WETH, S.balanceOf + eu], [C.USDC, S.balanceOf + eu], [C.USDC, S.allowance + eu + h64(C.NPM)], [C.USDC, S.allowance + eu + h64(C.ROUTER)]]);
@@ -280,7 +293,9 @@ function planejar() {
   if (dif > 1) { troca = { de: 'USDC', q: dif }; eth2 = eth + dif / P * (1 - fee / 1e6 - 0.0005 - DESLIZE_TROCA); usdc2 = alvoU; }
   else if (dif < -1) { const q = -dif / P; troca = { de: 'ETH', q }; usdc2 = usdc + q * P * (1 - 0.0005 - DESLIZE_TROCA); eth2 = eth - q; }
   const converter = Math.max(0, eth - ethLivre); // WETH que precisa virar ETH
-  return { fee, faixa, P, tl, tu, eth, usdc, V, troca, eth2, usdc2, converter, pa: 1.0001 ** tl * 1e12, pb: 1.0001 ** tu * 1e12 };
+  const Lp = Math.min(eth2 * 1e18 * sp * sb / (sb - sp), usdc2 * 1e6 / (sp - sa));
+  const porDia = E.rend && Lp > 0 ? Lp * E.rend.r[fee] : NaN;
+  return { fee, faixa, P, tl, tu, eth, usdc, V, troca, eth2, usdc2, converter, porDia, pa: 1.0001 ** tl * 1e12, pb: 1.0001 ** tu * 1e12 };
 }
 function desenharPlano() {
   const el = $('plano');
@@ -296,7 +311,8 @@ function desenharPlano() {
   el.innerHTML = `
     <div class="nota-bloco">
       <p>Faixa de <b>${usd(pl.pa)}</b> a <b>${usd(pl.pb)}</b> por ETH, com o ETH a ${usd(pl.P)} agora. Total de cerca de ${usd(pl.V)} (${brl(pl.V * E.usdBrl)}).</p>
-      <p class="suave peq">Se o ETH sair dessa faixa, a posição para de render e vira uma moeda só: toda ETH se cair, toda USDC se subir.</p>
+      ${Number.isFinite(pl.porDia) ? `<p>Rendimento esperado: cerca de <b>${usd(pl.porDia)} por dia</b> (${brl(pl.porDia * E.usdBrl)}), ou ${fmt(pl.porDia * 365 / pl.V * 100, 0)}% ao ano, pela média das taxas desta pool nos últimos 7 dias e só enquanto o preço ficar na faixa.</p>` : ''}
+      <p class="suave peq">Se o ETH sair dessa faixa, a posição para de render e vira uma moeda só: toda ETH se cair, toda USDC se subir. Essa perda não entra no rendimento acima.</p>
     </div>
     <p class="peq">Serão ${passos.length} assinaturas na MetaMask, uma por vez:</p>
     <ol class="passos">${passos.map(p => `<li>${p}</li>`).join('')}</ol>
@@ -305,6 +321,27 @@ function desenharPlano() {
 }
 
 // ---------- segurança antes de assinar ----------
+// abre o bytes[] de um multicall e devolve cada chamada interna
+function itensMulticall(data, comPrazo) {
+  const w = data.slice(10), pal = i => w.slice(i * 64, i * 64 + 64);
+  const base = Number(uint(pal(comPrazo ? 1 : 0))) / 32, n = Number(uint(pal(base)));
+  if (n < 1 || n > 4) throw new Error('Transação com formato inesperado.');
+  return Array.from({ length: n }, (_, k) => {
+    const ini = base + 1 + Number(uint(pal(base + 1 + k))) / 32, tam = Number(uint(pal(ini)));
+    return '0x' + w.slice((ini + 1) * 64, (ini + 1) * 64 + tam * 2);
+  });
+}
+// o que pode ir dentro de cada multicall e em que posição está quem recebe
+const INTERNO = {
+  [C.NPM.toLowerCase()]: { [S.decreaseLiquidity]: null, [S.collect]: [1], [S.mint]: [9], [S.refundETH]: null },
+  [C.ROUTER.toLowerCase()]: { [S.exactInputSingle]: [3], [S.unwrapWETH9]: [1] },
+};
+function conferirQuemRecebe(item, posicoes, aceitaRoteador) {
+  for (const p of posicoes || []) {
+    const quem = lc(end(item.slice(10 + p * 64, 10 + p * 64 + 64)));
+    if (quem !== lc(E.conta) && !(aceitaRoteador && quem === ESTE_CONTRATO)) throw new Error('A transação mandaria moeda para outro endereço. Recusada.');
+  }
+}
 function validar(tx) {
   if (lc(tx.from) !== lc(E.conta)) throw new Error('A transação não sai da carteira conectada.');
   const permitidos = PERMITIDO[lc(tx.to)];
@@ -317,12 +354,22 @@ function validar(tx) {
     if (quanto >= MAX128) throw new Error('Permissão ilimitada recusada.');
   }
   if (tx.value > 0n && ![lc(C.NPM), lc(C.ROUTER)].includes(lc(tx.to))) throw new Error('Envio de ETH para contrato não previsto.');
-  if ([lc(C.NPM), lc(C.ROUTER)].includes(lc(tx.to)) && !tx.data.toLowerCase().includes(h64(E.conta))) throw new Error('A carteira conectada não aparece como quem recebe.');
+  if (sel === S.collect) conferirQuemRecebe(tx.data, [1]);
+  if (sel === S.multicall || sel === S.multicallPrazo) {
+    const regras = INTERNO[lc(tx.to)];
+    for (const item of itensMulticall(tx.data, sel === S.multicallPrazo)) {
+      const s = item.slice(0, 10);
+      if (!(s in regras)) throw new Error('A transação tem uma operação fora da lista do app. Recusada.');
+      conferirQuemRecebe(item, regras[s], lc(tx.to) === lc(C.ROUTER) && s === S.exactInputSingle);
+    }
+  }
 }
-async function conferirPreco() {
+async function conferirPreco(fees) {
   await lerCoinbase(); await lerPools();
-  const desvio = Math.abs(E.pools[500].preco / E.eth - 1);
-  if (desvio > DESVIO_MAX) throw new Error(`O preço da pool está ${fmt(desvio * 100, 1)}% longe da Coinbase. Ações bloqueadas até voltar ao normal.`);
+  for (const fee of fees || [500, 3000]) {
+    const desvio = Math.abs(E.pools[fee].preco / E.eth - 1);
+    if (desvio > DESVIO_MAX) throw new Error(`O preço da pool de ${fmt(fee / 10000, 2)}% está ${fmt(desvio * 100, 1)}% longe da Coinbase. Ações bloqueadas até voltar ao normal.`);
+  }
 }
 async function enviar(tx, aoEnviar) {
   validar(tx);
@@ -440,6 +487,7 @@ async function atualizar() {
   if (lendo) return; lendo = true;
   try {
     await lerCoinbase(); await lerPools(); desenharMercado(); if (!E.fluxoAtivo) desenharFaixas();
+    await lerRendimento().catch(() => {}); // sem histórico na rede, o plano sai sem a estimativa
     if (E.conta) {
       await lerSaldos();
       E.posicoes = await lerPosicoes();
@@ -473,6 +521,8 @@ async function conectar() {
   } catch (e) { $('conta').textContent = e && e.code === 4001 ? 'Conexão recusada na MetaMask.' : 'Não deu para conectar: ' + (e.message || e); }
 }
 function ligar() {
+  // dentro de outra página (moldura), o app não funciona: evita que um site falso esconda botões por cima dele
+  if (window.top !== window.self) { document.body.textContent = 'Este app só funciona aberto direto no endereço dele.'; return; }
   const q = new URLSearchParams(location.search).get('conta');
   if (q && /^0x[0-9a-fA-F]{40}$/.test(q)) { E.conta = q; E.soLeitura = true; }
   $('btnConectar').onclick = conectar;
