@@ -142,15 +142,25 @@ async function lerRendimento() {
   // a Base faz um bloco a cada 0,2 s (eram 2 s): recua 7 dias por essa conta e mede o tempo de verdade pelos carimbos dos blocos
   const bloco = BigInt(await rpc('eth_blockNumber', [])), antes = '0x' + (bloco - 3024000n).toString(16);
   const hora = async b => Number(BigInt((await rpc('eth_getBlockByNumber', [b, false])).timestamp));
-  const dias = (await hora('0x' + bloco.toString(16)) - await hora(antes)) / 86400;
-  const r = {};
+  const agora = await hora('0x' + bloco.toString(16)), dias = (agora - await hora(antes)) / 86400;
+  const antes30 = '0x' + (bloco - 12960000n).toString(16), dias30 = (agora - await hora(antes30)) / 86400; // o mês, para comparar
+  const r = {}, r30 = {};
   for (const fee of [500, 3000]) {
     const p = E.pools[fee].end, ler = async (sel, b) => uint(palavras(await rpc('eth_call', [{ to: p, data: sel }, b]))[0]);
-    const d0 = await ler('0xf3058399', 'latest') - await ler('0xf3058399', antes);
-    const d1 = await ler('0x46141319', 'latest') - await ler('0x46141319', antes);
-    r[fee] = (Number(d0) / 2 ** 128 / 1e18 * E.eth + Number(d1) / 2 ** 128 / 1e6) / dias; // US$ por unidade de liquidez por dia
+    const g0 = await ler('0xf3058399', 'latest'), g1 = await ler('0x46141319', 'latest');
+    const usdL = (d0, d1) => Number(d0) / 2 ** 128 / 1e18 * E.eth + Number(d1) / 2 ** 128 / 1e6;
+    r[fee] = usdL(g0 - await ler('0xf3058399', antes), g1 - await ler('0x46141319', antes)) / dias; // US$ por unidade de liquidez por dia
+    try { r30[fee] = usdL(g0 - await ler('0xf3058399', antes30), g1 - await ler('0x46141319', antes30)) / dias30; } catch (e) { /* sem histórico tão antigo */ }
   }
-  E.rend = { quando: Date.now(), r };
+  E.rend = { quando: Date.now(), r, r30, dias30 };
+}
+// preço do ETH dia a dia (máxima e mínima) na Coinbase, para ver quantas vezes um dia inteiro coube numa faixa
+async function lerVelas() {
+  if (E.velas && Date.now() - E.velas.quando < 3600e3) return;
+  const v = await (await fetch('https://api.exchange.coinbase.com/products/ETH-USD/candles?granularity=86400')).json();
+  const dias = v.map(x => ({ t: x[0], min: +x[1], max: +x[2], abre: +x[3], fecha: +x[4] })).sort((a, b) => a.t - b.t).slice(-91);
+  const mov = dias.slice(1).map((d, i) => Math.abs(d.fecha / dias[i].fecha - 1));
+  E.velas = { quando: Date.now(), dias: dias.slice(-30), mexeDia: mov.reduce((a, b) => a + b, 0) / mov.length };
 }
 async function lerSaldos() {
   const eu = h64(E.conta);
@@ -393,6 +403,57 @@ function desenharFaixas() {
   $('escolhaFaixa').innerHTML = FAIXAS.map(f => `<label><input type="radio" name="faixa" value="${f.id}" ${f.id === atual ? 'checked' : ''}><span><b>${f.nome}, ${fmt(f.r * 100, 0)}% para cada lado</b>${p ? ` <span class="suave">(de ${usd(p * (1 - f.r))} a ${usd(p * (1 + f.r))})</span>` : ''}<br><span class="suave peq">${f.txt}</span></span></label>`).join('');
 }
 
+// ---------- comparar as faixas, em palavras simples ----------
+function compararFaixa(fee, f, V) {
+  const pool = E.pools[fee], P = pool.preco, ln = Math.log(1.0001);
+  const tl = Math.floor(Math.log(P * (1 - f.r) / 1e12) / ln / pool.espaco) * pool.espaco;
+  const tu = Math.ceil(Math.log(P * (1 + f.r) / 1e12) / ln / pool.espaco) * pool.espaco;
+  const sp = pool.sp, sa = 1.0001 ** (tl / 2), sb = 1.0001 ** (tu / 2);
+  const e1 = (sb - sp) / (sp * sb) / 1e18, u1 = (sp - sa) / 1e6; // ETH e USDC de uma unidade de liquidez
+  const L = V / (e1 * P + u1);
+  const pa = 1.0001 ** tl * 1e12, pb = 1.0001 ** tu * 1e12;
+  // no piso vira tudo ETH, no teto tudo USDC: quanto fica atrás de ter guardado as moedas, no pior dos dois lados
+  const noPiso = L * (sb - sa) / (sa * sb) / 1e18 * pa, guardadoPiso = L * e1 * pa + L * u1;
+  const noTeto = L * (sb - sa) / 1e6, guardadoTeto = L * e1 * pb + L * u1;
+  const perda = Math.max(guardadoPiso - noPiso, guardadoTeto - noTeto);
+  const dentro = E.velas ? E.velas.dias.filter(d => d.min >= d.abre * (1 - f.r) && d.max <= d.abre * (1 + f.r)).length : NaN;
+  return { pa, pb, porDia: E.rend ? L * E.rend.r[fee] : NaN, porDia30: E.rend && E.rend.r30[fee] ? L * E.rend.r30[fee] : NaN,
+    perda, dentro, nDias: E.velas ? E.velas.dias.length : 0, fracUsdc: L * u1 / V };
+}
+function desenharComparacao(pl) {
+  const el = $('comparar'); if (!el) return;
+  const fee = +document.querySelector('input[name=pool]:checked').value;
+  if (!E.pools[fee] || !E.rend) { el.innerHTML = ''; return; }
+  const meu = pl && pl.V >= 5, V = meu ? pl.V : 100;
+  const linhas = FAIXAS.map(f => {
+    const c = compararFaixa(fee, f, V);
+    return `<div class="faixa-card">
+      <p class="faixa-nome"><b>${f.nome}, ${fmt(f.r * 100, 0)}% para cada lado</b> <span class="suave">(de ${usd(c.pa)} a ${usd(c.pb)})</span></p>
+      <div class="linha"><span>Quanto rende por dia, enquanto o preço estiver dentro</span><b>${usd(c.porDia)} <span class="suave">(${brl(c.porDia * E.usdBrl)})</span></b></div>
+      <div class="linha"><span>Em quantos dos últimos ${c.nDias} dias o ETH passou o dia inteiro dentro de uma faixa assim</span><b>${Number.isFinite(c.dentro) ? `${c.dentro} de ${c.nDias}` : 'sem dado'}</b></div>
+      <div class="linha"><span>Quanto você fica atrás de ter só guardado, se o preço bater na beirada</span><b>${usd(c.perda)} <span class="suave">(${brl(c.perda * E.usdBrl)})</span></b></div>
+    </div>`;
+  }).join('');
+  const c7 = compararFaixa(fee, FAIXAS[1], V);
+  const mes = Number.isFinite(c7.porDia30) && c7.porDia > 0 ? c7.porDia30 / c7.porDia - 1 : NaN;
+  const trocaTxt = meu && pl.troca && pl.troca.de === 'ETH' && pl.eth > 0
+    ? `<li>Para a faixa marcada, o app troca cerca de <b>${fmt(pl.troca.q / pl.eth * 100, 0)}% do seu ETH por USDC</b> antes de abrir, porque a posição precisa das duas moedas. Na prática, você fica com menos ETH: se ele subir, você ganha menos do que ganharia só guardando.</li>` : '';
+  el.innerHTML = `
+    <h3 class="sub">Comparar as faixas</h3>
+    <p class="peq">Contas ${meu ? `para os ${usd(V)} que você pôs nos campos abaixo` : 'para cada US$ 100 colocados'}, na pool de ${fee === 500 ? '0,05%' : '0,3%'}, com o que ela pagou nos últimos 7 dias.</p>
+    ${linhas}
+    <p class="peq"><b>Como ler.</b></p>
+    <ul class="peq leitura">
+      <li><b>Faixa</b> são os preços do ETH entre os quais a posição trabalha. Faixa estreita concentra o dinheiro: rende mais por dia, mas o preço sai dela mais fácil, e fora dela não rende nada.</li>
+      <li><b>Passou o dia inteiro dentro</b> mostra a chance real de deixar só por hoje: se o número é baixo, o mais provável é a posição parar de render antes de o dia acabar.</li>
+      <li><b>Ficar atrás de ter guardado</b> é a perda de quando o preço chega na beirada: a posição vira toda ETH (se caiu) ou toda USDC (se subiu), e isso vale menos do que as moedas que você tinha antes. As taxas ganhas precisam cobrir isso para valer a pena.</li>
+      ${E.velas ? `<li>O preço do ETH mexeu, em média, <b>${fmt(E.velas.mexeDia * 100, 1)}% por dia</b> nos últimos 90 dias. Na faixa média, isso dá cerca de <b>${usd(E.velas.mexeDia * V * (1 - c7.fracUsdc))} para cima ou para baixo num dia</b> só pelo preço, contra ${usd(c7.porDia)} de taxas.</li>` : ''}
+      ${Number.isFinite(mes) ? `<li>Os últimos 7 dias pagaram ${mes < 0 ? 'mais' : 'menos'} que o normal: na média dos últimos ${fmt(E.rend.dias30, 0)} dias, as taxas foram <b>${fmt(Math.abs(mes) * 100, 0)}% ${mes < 0 ? 'menores' : 'maiores'}</b> do que as mostradas aqui.</li>` : ''}
+      ${trocaTxt}
+    </ul>
+    <p class="suave peq">Números do passado, não promessa. A escolha da faixa e de quanto colocar é sua.</p>`;
+}
+
 // ---------- plano de abertura ----------
 function planejar() {
   const fee = +document.querySelector('input[name=pool]:checked').value;
@@ -419,6 +480,7 @@ function planejar() {
 function desenharPlano() {
   const el = $('plano');
   const pl = planejar();
+  desenharComparacao(pl);
   if (!pl) { el.innerHTML = ''; return; }
   if (pl.V < 5) { el.innerHTML = '<p class="aviso">Ponha pelo menos o equivalente a US$ 5 para a posição valer as taxas da rede.</p>'; return; }
   const passos = [];
@@ -607,6 +669,7 @@ async function atualizar() {
   try {
     await lerCoinbase(); await lerPools(); desenharMercado(); if (!E.fluxoAtivo) desenharFaixas();
     await lerRendimento().catch(() => {}); // sem histórico na rede, o plano sai sem a estimativa
+    await lerVelas().catch(() => {}); // sem a Coinbase, a comparação sai sem os dias dentro da faixa
     if (E.conta) {
       await lerSaldos();
       E.posicoes = await lerPosicoes();

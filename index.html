@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://base-rpc.publicnode.com https://mainnet.base.org https://api.coinbase.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://base-rpc.publicnode.com https://mainnet.base.org https://api.coinbase.com https://api.exchange.coinbase.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
 <title>Pools na Base</title>
-<link rel="stylesheet" href="estilo.css?v=6">
-<script src="app.js?v=6" defer></script>
+<link rel="stylesheet" href="estilo.css?v=7">
+<script src="app.js?v=7" defer></script>
 </head>
 <body>
 <main>
@@ -46,6 +46,7 @@
         <label><input type="radio" name="pool" value="3000"><span><b>Taxa de 0,3%</b><br><span class="suave peq">Menos trocas, cada uma paga seis vezes mais.</span></span></label>
       </div>
     </fieldset>
+    <div id="comparar"></div>
     <fieldset>
       <legend>Faixa de preço</legend>
       <div class="escolhas" id="escolhaFaixa"></div>
@@ -74,7 +75,7 @@
   </section>
 
   <footer>
-    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 6, de 03/12/2026.</span>
+    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 7, de 03/12/2026.</span>
   </footer>
 </main>
 </body>

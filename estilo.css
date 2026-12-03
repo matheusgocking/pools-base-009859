@@ -104,3 +104,14 @@ footer{margin-top:24px; font-size:.8125rem; color:var(--suave)}
 @media (prefers-reduced-motion: reduce){ *{transition:none!important; animation:none!important} }
 .sub{font-size:1rem; margin:20px 0 10px}
 .posicao.fechada{opacity:.95}
+
+.faixa-card{background:var(--papel); border:1px solid var(--fio); border-radius:12px; padding:12px 16px; margin:10px 0}
+.faixa-card .faixa-nome{margin:0 0 4px}
+.faixa-card .linha > span:first-child{font-size:.875rem; max-width:62%}
+.faixa-card .linha b{white-space:nowrap}
+.leitura{padding-left:20px; margin:6px 0} .leitura li{margin:6px 0}
+@media (max-width:560px){
+  .faixa-card .linha{flex-direction:column; gap:2px}
+  .faixa-card .linha > span:first-child{max-width:none}
+  .faixa-card .linha b{text-align:left}
+}
