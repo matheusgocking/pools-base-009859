@@ -12,3 +12,5 @@ Every transaction is built in the page and confirmed by the owner in MetaMask. B
 - uses 0.5% slippage on swaps, 1% on liquidity, and a 10-minute deadline.
 
 Read-only preview: `?conta=<address>`.
+
+Publishing: bump the `v=` number on `app.js` and `estilo.css` in `index.html` (and the version note in the footer) so browsers load the new files.
