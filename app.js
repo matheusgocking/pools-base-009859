@@ -185,6 +185,63 @@ async function lerPosicao(id) {
   return { id, t0, t1, i0, i1, fee, tl, tu, L, pool, sp, tick, a0: b0 / 10 ** i0.d, a1: b1 / 10 ** i1.d, taxa0, taxa1,
     p: sp * sp * escala, pa: preco(tl), pb: preco(tu), dentro: tick >= tl && tick < tu, acima: tick >= tu };
 }
+// ---------- histórico da posição: quanto entrou, quanto saiu e quanto rendeu, tudo lido da rede ----------
+const EV = {
+  aumentou: '0x3067048beee31b25b2f1681f88dac838c8bba36af25bfb2b7cf7473a5847e35f', // IncreaseLiquidity
+  diminuiu: '0x26f6a048ee9138f2c0ce266f322cb99228e8d619ae2bff30c67f8dcf9d2377b4', // DecreaseLiquidity
+  coletou:  '0x40d0efd1a53d60ecbf40971b9daf7dc90178c3aadc7aab1765632738fa8b8f01', // Collect
+};
+E.hist = {}; // por posição, só nesta aba
+async function blocoDeAbertura(id) {
+  const existe = async b => { try { await rpc('eth_call', [{ to: C.NPM, data: '0x6352211e' + h64(id) }, '0x' + b.toString(16)]); return true; } catch (e) { return false; } };
+  const topo = Number(BigInt(await rpc('eth_blockNumber', [])));
+  let passo = 50000, lo = topo - passo;
+  while (lo > 0 && await existe(lo)) { passo *= 2; lo = Math.max(0, topo - passo); } // volta até antes de a posição existir
+  let hi = topo;
+  while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (await existe(m)) hi = m; else lo = m; }
+  return { abertura: hi, topo };
+}
+async function lerHistorico(x) {
+  const h = E.hist[x.id] || (E.hist[x.id] = { ate: null, eventos: [] });
+  if (h.ate === null) { const r = await blocoDeAbertura(x.id); h.abertura = r.abertura; h.ate = r.abertura - 1;
+    h.quando = Number(BigInt((await rpc('eth_getBlockByNumber', ['0x' + r.abertura.toString(16), false])).timestamp)) * 1000; }
+  const topo = Number(BigInt(await rpc('eth_blockNumber', [])));
+  for (let de = h.ate + 1; de <= topo; de += 50000) { // o nó público só busca 50 mil blocos por vez
+    const ate = Math.min(topo, de + 49999);
+    const logs = await rpc('eth_getLogs', [{ address: C.NPM, fromBlock: '0x' + de.toString(16), toBlock: '0x' + ate.toString(16), topics: [[EV.aumentou, EV.diminuiu, EV.coletou], '0x' + h64(x.id)] }]);
+    for (const l of logs) {
+      const w = palavras(l.data), bloco = Number(BigInt(l.blockNumber));
+      const [s0] = await postar({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: x.pool, data: S.slot0 }, l.blockNumber] }).then(r => [r.result]);
+      const sp = Number(uint(palavras(s0)[0])) / 2 ** 96, preco = sp * sp * 10 ** (x.i0.d - x.i1.d);
+      const tipo = l.topics[0] === EV.aumentou ? 'aumentou' : l.topics[0] === EV.diminuiu ? 'diminuiu' : 'coletou';
+      const a0 = deUnidade(uint(w[1]), x.i0.d), a1 = deUnidade(uint(w[2]), x.i1.d); // nos três eventos as quantias são a 2ª e a 3ª palavra
+      h.eventos.push({ tipo, bloco, a0, a1, preco });
+    }
+    h.ate = ate;
+  }
+  return h;
+}
+// junta o histórico com o valor de agora
+function resumo(x, h) {
+  const pE = x.p; // preço de agora (token1 por token0)
+  let posto = 0, tirado = 0, p0 = 0, p1 = 0, d0 = 0, d1 = 0, c0 = 0, c1 = 0, colTaxaUsd = 0;
+  for (const e of h.eventos) {
+    if (e.tipo === 'aumentou') { posto += e.a0 * e.preco + e.a1; p0 += e.a0; p1 += e.a1; }
+    if (e.tipo === 'diminuiu') { d0 += e.a0; d1 += e.a1; tirado += e.a0 * e.preco + e.a1; }
+    if (e.tipo === 'coletou') { c0 += e.a0; c1 += e.a1; }
+  }
+  // o que foi coletado além do que foi tirado é taxa
+  const tx0 = Math.max(0, c0 - d0), tx1 = Math.max(0, c1 - d1);
+  colTaxaUsd = tx0 * pE + tx1;
+  const usd = (q0, q1) => valorUsd(x.i0.sim, q0) + valorUsd(x.i1.sim, q1);
+  const fator = x.i1.sim === 'USDC' ? 1 : NaN; // só sabe valer em dólar quando o par é com USDC
+  const agora = usd(x.a0, x.a1), taxasPendentes = usd(x.taxa0, x.taxa1), taxas = colTaxaUsd * fator + taxasPendentes;
+  const guardado = usd(p0 - d0, p1 - d1); // se as moedas postas tivessem ficado paradas na carteira
+  const total = agora + taxas + tirado * fator;
+  const dias = Math.max((Date.now() - h.quando) / 864e5, 1 / 24);
+  return { posto: posto * fator, agora, taxas, total, resultado: total - posto * fator, roi: (total - posto * fator) / (posto * fator),
+    guardado: guardado + tirado * fator, porDia: taxas / dias, dias, quando: h.quando, tirado: tirado * fator };
+}
 async function lerPosicoes() {
   const eu = h64(E.conta);
   const [bal] = await lote([[C.NPM, S.balanceOf + eu]]);
@@ -197,6 +254,7 @@ async function lerPosicoes() {
   // exemplo para ver o desenho: ?posicao=<número> mostra uma posição de outra carteira, só no modo de leitura
   const ex = new URLSearchParams(location.search).get('posicao');
   if (E.soLeitura && /^\d{1,9}$/.test(ex || '')) { const y = await lerPosicao(BigInt(ex)); y.exemplo = true; out.push(y); }
+  for (const x of out) { try { x.res = resumo(x, await lerHistorico(x)); } catch (e) { x.res = null; } }
   return out;
 }
 const valorUsd = (sim, q) => sim === 'USDC' ? q : sim === 'ETH' ? q * E.eth : NaN;
@@ -225,6 +283,29 @@ function regua(x) {
 function posicionar(raiz) {
   raiz.querySelectorAll('[data-esq]').forEach(el => { el.style.left = el.dataset.esq; if (el.dataset.larg) el.style.width = el.dataset.larg; });
 }
+const sinal = v => (v >= 0 ? '+' : '−') + usd(Math.abs(v));
+function balanco(r) {
+  if (!r || !Number.isFinite(r.posto)) return '';
+  const quando = new Date(r.quando).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const tempo = r.dias < 1 ? `${fmt(r.dias * 24, 0)} horas` : `${fmt(r.dias, 1)} dias`;
+  const vsGuardar = r.total - r.guardado;
+  const frase1 = r.resultado >= 0
+    ? `Já recuperou o que colocou e está ${usd(r.resultado)} acima.`
+    : `Ainda não recuperou o que colocou: faltam ${usd(-r.resultado)}.`;
+  const frase2 = vsGuardar >= 0
+    ? `Comparado a só guardar as moedas na carteira, a pool está ${usd(vsGuardar)} à frente.`
+    : `Comparado a só guardar as moedas na carteira, a pool está ${usd(-vsGuardar)} atrás: as taxas ainda não cobriram o efeito da mudança de preço.`;
+  return `<div class="balanco">
+    <p class="suave peq">Desde a abertura, em ${quando} (há ${tempo}).</p>
+    <div class="linha"><span>Você colocou</span><b>${usd(r.posto)} <span class="suave">(${brl(r.posto * E.usdBrl)})</span></b></div>
+    ${r.tirado > 0.005 ? `<div class="linha"><span>Já tirou</span><b>${usd(r.tirado)}</b></div>` : ''}
+    <div class="linha"><span>Vale hoje, com as taxas</span><b>${usd(r.total)} <span class="suave">(${brl(r.total * E.usdBrl)})</span></b></div>
+    <div class="linha"><span>Taxas ganhas</span><b>${usd(r.taxas)} <span class="suave">(${brl(r.taxas * E.usdBrl)}), cerca de ${usd(r.porDia)} por dia</span></b></div>
+    <div class="linha"><span>Resultado</span><b class="${r.resultado >= 0 ? 'ok' : 'alerta'}">${sinal(r.resultado)} (${r.roi >= 0 ? '+' : '−'}${fmt(Math.abs(r.roi) * 100, 1)}%)</b></div>
+    <div class="linha"><span>Se tivesse só guardado</span><b>${usd(r.guardado)}</b></div>
+    <p class="peq">${frase1} ${frase2}</p>
+  </div>`;
+}
 function desenharPosicoes() {
   const el = $('posicoes');
   if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver as suas posições na Uniswap.</p>'; return; }
@@ -249,6 +330,7 @@ function desenharPosicoes() {
       <div class="linha"><span>Valor agora</span><b>${usd(v)} <span class="suave">(${brl(v * E.usdBrl)})</span></b></div>
       <div class="linha"><span>Na posição</span><b>${fmtQ(x.a0)} ${esc(s0)} e ${fmtQ(x.a1)} ${esc(s1)}</b></div>
       <div class="linha"><span>Taxas para coletar</span><b>${fmtQ(x.taxa0)} ${esc(s0)} e ${fmtQ(x.taxa1)} ${esc(s1)} <span class="suave">(${usd(vt)})</span></b></div>
+      ${balanco(x.res)}
       ${opcoes}
       <div class="acoes">
         <button data-acao="coletar" ${leitura || !(vt > 0.01) ? 'disabled' : ''}>Coletar taxas</button>

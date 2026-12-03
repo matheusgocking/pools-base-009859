@@ -92,6 +92,9 @@ ol.passos .contrato{font-size:.875rem; color:var(--suave); word-break:break-all}
 
 .aviso-bloco{border-left:3px solid var(--alerta); padding:8px 12px; margin:12px 0; background:var(--papel)}
 .nota-bloco{border-left:3px solid var(--fio); padding:8px 12px; margin:12px 0}
+.balanco{border-top:1px solid var(--fio); margin-top:12px; padding-top:10px}
+.balanco p{margin:6px 0}
+.linha b .suave{white-space:nowrap}
 
 details{margin-top:6px}
 summary{cursor:pointer; font-weight:600; min-height:44px; display:flex; align-items:center}
