@@ -196,10 +196,20 @@ async function blocoDeAbertura(id) {
   const existe = async b => { try { await rpc('eth_call', [{ to: C.NPM, data: '0x6352211e' + h64(id) }, '0x' + b.toString(16)]); return true; } catch (e) { return false; } };
   const topo = Number(BigInt(await rpc('eth_blockNumber', [])));
   let passo = 50000, lo = topo - passo;
-  while (lo > 0 && await existe(lo)) { passo *= 2; lo = Math.max(0, topo - passo); } // volta até antes de a posição existir
+  while (lo > 0 && await existe(lo)) { // volta até antes de a posição existir
+    passo *= 2; if (passo > 2600000) throw new Error('posição de mais de 30 dias'); lo = Math.max(0, topo - passo);
+  }
   let hi = topo;
   while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (await existe(m)) hi = m; else lo = m; }
   return { abertura: hi, topo };
+}
+E.dolarDia = {};
+async function dolarDoDia(dia) {
+  if (!E.dolarDia[dia]) {
+    const ler = async par => parseFloat((await (await fetch(`https://api.coinbase.com/v2/prices/${par}/spot?date=${dia}`)).json()).data.amount);
+    E.dolarDia[dia] = (await ler('ETH-BRL')) / (await ler('ETH-USD'));
+  }
+  return E.dolarDia[dia];
 }
 async function lerHistorico(x) {
   const h = E.hist[x.id] || (E.hist[x.id] = { ate: null, eventos: [] });
@@ -215,7 +225,12 @@ async function lerHistorico(x) {
       const sp = Number(uint(palavras(s0)[0])) / 2 ** 96, preco = sp * sp * 10 ** (x.i0.d - x.i1.d);
       const tipo = l.topics[0] === EV.aumentou ? 'aumentou' : l.topics[0] === EV.diminuiu ? 'diminuiu' : 'coletou';
       const a0 = deUnidade(uint(w[1]), x.i0.d), a1 = deUnidade(uint(w[2]), x.i1.d); // nos três eventos as quantias são a 2ª e a 3ª palavra
-      h.eventos.push({ tipo, bloco, a0, a1, preco });
+      let dolar = NaN; // reais por dólar no dia do evento, pela Coinbase
+      if (tipo !== 'coletou') { try {
+        const t = Number(BigInt((await rpc('eth_getBlockByNumber', [l.blockNumber, false])).timestamp)) * 1000;
+        dolar = await dolarDoDia(new Date(t).toISOString().slice(0, 10));
+      } catch (e) { /* sem cotação do dia, o real fica de fora */ } }
+      h.eventos.push({ tipo, bloco, a0, a1, preco, dolar });
     }
     h.ate = ate;
   }
@@ -224,10 +239,10 @@ async function lerHistorico(x) {
 // junta o histórico com o valor de agora
 function resumo(x, h) {
   const pE = x.p; // preço de agora (token1 por token0)
-  let posto = 0, tirado = 0, p0 = 0, p1 = 0, d0 = 0, d1 = 0, c0 = 0, c1 = 0, colTaxaUsd = 0;
+  let posto = 0, tirado = 0, postoBrl = 0, tiradoBrl = 0, p0 = 0, p1 = 0, d0 = 0, d1 = 0, c0 = 0, c1 = 0, colTaxaUsd = 0;
   for (const e of h.eventos) {
-    if (e.tipo === 'aumentou') { posto += e.a0 * e.preco + e.a1; p0 += e.a0; p1 += e.a1; }
-    if (e.tipo === 'diminuiu') { d0 += e.a0; d1 += e.a1; tirado += e.a0 * e.preco + e.a1; }
+    if (e.tipo === 'aumentou') { posto += e.a0 * e.preco + e.a1; postoBrl += (e.a0 * e.preco + e.a1) * e.dolar; p0 += e.a0; p1 += e.a1; }
+    if (e.tipo === 'diminuiu') { d0 += e.a0; d1 += e.a1; tirado += e.a0 * e.preco + e.a1; tiradoBrl += (e.a0 * e.preco + e.a1) * e.dolar; }
     if (e.tipo === 'coletou') { c0 += e.a0; c1 += e.a1; }
   }
   // o que foi coletado além do que foi tirado é taxa
@@ -236,11 +251,13 @@ function resumo(x, h) {
   const usd = (q0, q1) => valorUsd(x.i0.sim, q0) + valorUsd(x.i1.sim, q1);
   const fator = x.i1.sim === 'USDC' ? 1 : NaN; // só sabe valer em dólar quando o par é com USDC
   const agora = usd(x.a0, x.a1), taxasPendentes = usd(x.taxa0, x.taxa1), taxas = colTaxaUsd * fator + taxasPendentes;
-  const guardado = usd(p0 - d0, p1 - d1); // se as moedas postas tivessem ficado paradas na carteira
+  const guardado = usd(p0, p1); // as moedas postas, se tivessem ficado paradas na carteira até hoje
   const total = agora + taxas + tirado * fator;
   const dias = Math.max((Date.now() - h.quando) / 864e5, 1 / 24);
   return { posto: posto * fator, agora, taxas, total, resultado: total - posto * fator, roi: (total - posto * fator) / (posto * fator),
-    guardado: guardado + tirado * fator, porDia: taxas / dias, dias, quando: h.quando, tirado: tirado * fator };
+    guardado, porDia: taxas / dias, dias, quando: h.quando, tirado: tirado * fator,
+    // em reais: o que entrou pela cotação do dia de cada depósito; o de hoje pela cotação de hoje
+    postoBrl: postoBrl * fator, resultadoBrl: (agora + taxas) * fator * E.usdBrl + tiradoBrl * fator - postoBrl * fator };
 }
 async function lerPosicoes() {
   const eu = h64(E.conta);
@@ -255,6 +272,12 @@ async function lerPosicoes() {
   const ex = new URLSearchParams(location.search).get('posicao');
   if (E.soLeitura && /^\d{1,9}$/.test(ex || '')) { const y = await lerPosicao(BigInt(ex)); y.exemplo = true; out.push(y); }
   for (const x of out) { try { x.res = resumo(x, await lerHistorico(x)); } catch (e) { x.res = null; } }
+  // fechadas: as três mais recentes, abertas nos últimos 30 dias, para o resultado não sumir quando você tira
+  E.fechadas = [];
+  const fechadas = ids.filter(id => !abertas.includes(id)).sort((a, b) => (a < b ? 1 : -1)).slice(0, 3);
+  for (const id of fechadas) {
+    try { const x = await lerPosicao(id); x.res = resumo(x, await lerHistorico(x)); if (x.res && x.res.posto > 0) E.fechadas.push(x); } catch (e) { /* antiga demais ou sem histórico */ }
+  }
   return out;
 }
 const valorUsd = (sim, q) => sim === 'USDC' ? q : sim === 'ETH' ? q * E.eth : NaN;
@@ -284,32 +307,42 @@ function posicionar(raiz) {
   raiz.querySelectorAll('[data-esq]').forEach(el => { el.style.left = el.dataset.esq; if (el.dataset.larg) el.style.width = el.dataset.larg; });
 }
 const sinal = v => (v >= 0 ? '+' : '−') + usd(Math.abs(v));
-function balanco(r) {
+function balanco(r, fechada) {
   if (!r || !Number.isFinite(r.posto)) return '';
   const quando = new Date(r.quando).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const tempo = r.dias < 1 ? `${fmt(r.dias * 24, 0)} horas` : `${fmt(r.dias, 1)} dias`;
   const vsGuardar = r.total - r.guardado;
-  const frase1 = r.resultado >= 0
-    ? `Já recuperou o que colocou e está ${usd(r.resultado)} acima.`
-    : `Ainda não recuperou o que colocou: faltam ${usd(-r.resultado)}.`;
+  const frase1 = fechada
+    ? (r.resultado >= 0 ? `Fechou ${usd(r.resultado)} acima do que colocou.` : `Fechou ${usd(-r.resultado)} abaixo do que colocou.`)
+    : (r.resultado >= 0 ? `Já recuperou o que colocou e está ${usd(r.resultado)} acima.` : `Ainda não recuperou o que colocou: faltam ${usd(-r.resultado)}.`);
   const frase2 = vsGuardar >= 0
-    ? `Comparado a só guardar as moedas na carteira, a pool está ${usd(vsGuardar)} à frente.`
-    : `Comparado a só guardar as moedas na carteira, a pool está ${usd(-vsGuardar)} atrás: as taxas ainda não cobriram o efeito da mudança de preço.`;
+    ? `Comparado a ter guardado as moedas na carteira até hoje, a pool ficou ${usd(vsGuardar)} à frente.`
+    : `Comparado a ter guardado as moedas na carteira até hoje, a pool ficou ${usd(-vsGuardar)} atrás: as taxas não cobriram o efeito da mudança de preço.`;
+  const sinalPct = v => (v >= 0 ? '+' : '−') + fmt(Math.abs(v) * 100, 1) + '%';
   return `<div class="balanco">
-    <p class="suave peq">Desde a abertura, em ${quando} (há ${tempo}).</p>
-    <div class="linha"><span>Você colocou</span><b>${usd(r.posto)} <span class="suave">(${brl(r.posto * E.usdBrl)})</span></b></div>
-    ${r.tirado > 0.005 ? `<div class="linha"><span>Já tirou</span><b>${usd(r.tirado)}</b></div>` : ''}
-    <div class="linha"><span>Vale hoje, com as taxas</span><b>${usd(r.total)} <span class="suave">(${brl(r.total * E.usdBrl)})</span></b></div>
-    <div class="linha"><span>Taxas ganhas</span><b>${usd(r.taxas)} <span class="suave">(${brl(r.taxas * E.usdBrl)}), cerca de ${usd(r.porDia)} por dia</span></b></div>
-    <div class="linha"><span>Resultado</span><b class="${r.resultado >= 0 ? 'ok' : 'alerta'}">${sinal(r.resultado)} (${r.roi >= 0 ? '+' : '−'}${fmt(Math.abs(r.roi) * 100, 1)}%)</b></div>
-    <div class="linha"><span>Se tivesse só guardado</span><b>${usd(r.guardado)}</b></div>
+    <p class="suave peq">${fechada ? `Aberta em ${quando}.` : `Desde a abertura, em ${quando} (há ${tempo}).`}</p>
+    <div class="linha"><span>Você colocou</span><b>${usd(r.posto)}</b></div>
+    ${Number.isFinite(r.postoBrl) ? `<div class="linha"><span>Em reais, na época</span><b>${brl(r.postoBrl)} <span class="suave">(dólar a ${brl(r.postoBrl / r.posto)})</span></b></div>` : ''}
+    ${!fechada && r.tirado > 0.005 ? `<div class="linha"><span>Já tirou</span><b>${usd(r.tirado)}</b></div>` : ''}
+    <div class="linha"><span>${fechada ? 'Recebeu de volta, com as taxas' : 'Vale hoje, com as taxas'}</span><b>${usd(r.total)} <span class="suave">(${brl(r.total * E.usdBrl)})</span></b></div>
+    <div class="linha"><span>Taxas ganhas</span><b>${usd(r.taxas)} <span class="suave">(${brl(r.taxas * E.usdBrl)})${fechada ? '' : `, cerca de ${usd(r.porDia)} por dia`}</span></b></div>
+    <div class="linha"><span>Resultado</span><b class="${r.resultado >= 0 ? 'ok' : 'alerta'}">${sinal(r.resultado)} (${sinalPct(r.roi)})</b></div>
+    ${Number.isFinite(r.resultadoBrl) ? `<div class="linha"><span>Resultado em reais</span><b class="${r.resultadoBrl >= 0 ? 'ok' : 'alerta'}">${r.resultadoBrl >= 0 ? '+' : '−'}${brl(Math.abs(r.resultadoBrl))} (${sinalPct(r.resultadoBrl / r.postoBrl)})</b></div>` : ''}
+    <div class="linha"><span>Se tivesse guardado até hoje</span><b>${usd(r.guardado)}</b></div>
     <p class="peq">${frase1} ${frase2}</p>
   </div>`;
+}
+function desenharFechadas() {
+  if (!E.fechadas || !E.fechadas.length) return '';
+  return '<h3 class="sub">Posições fechadas</h3>' + E.fechadas.map(x => `<article class="posicao fechada">
+    <div class="cab"><h3>${esc(x.i0.sim)} com ${esc(x.i1.sim)}, taxa ${fmt(x.fee / 10000, 2)}%</h3><span class="suave peq">posição nº ${x.id}, fechada</span></div>
+    ${balanco(x.res, true)}
+  </article>`).join('');
 }
 function desenharPosicoes() {
   const el = $('posicoes');
   if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver as suas posições na Uniswap.</p>'; return; }
-  if (!E.posicoes.length) { el.innerHTML = '<p>Nenhuma posição aberta na Uniswap v3 da Base. Para abrir uma, use a parte de baixo da página.</p>'; return; }
+  if (!E.posicoes.length) { el.innerHTML = '<p>Nenhuma posição aberta na Uniswap v3 da Base. Para abrir uma, use a parte de baixo da página.</p>' + desenharFechadas(); return; }
   el.innerHTML = E.posicoes.map(x => {
     const s0 = x.i0.sim, s1 = x.i1.sim;
     const v = valorUsd(s0, x.a0) + valorUsd(s1, x.a1), vt = valorUsd(s0, x.taxa0) + valorUsd(s1, x.taxa1);
@@ -339,7 +372,7 @@ function desenharPosicoes() {
       </div>
       <div class="fluxo"></div>
     </article>`;
-  }).join('');
+  }).join('') + desenharFechadas();
   posicionar(el);
 }
 function desenharSaldos() {
