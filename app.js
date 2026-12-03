@@ -139,13 +139,16 @@ async function lerPools() {
 // taxas pagas por unidade de liquidez nos últimos 7 dias, pelo contador da própria pool (feeGrowthGlobal)
 async function lerRendimento() {
   if (E.rend && Date.now() - E.rend.quando < 3600e3) return;
-  const bloco = BigInt(await rpc('eth_blockNumber', [])), antes = '0x' + (bloco - 302400n).toString(16); // 7 dias de blocos de 2 s
+  // a Base faz um bloco a cada 0,2 s (eram 2 s): recua 7 dias por essa conta e mede o tempo de verdade pelos carimbos dos blocos
+  const bloco = BigInt(await rpc('eth_blockNumber', [])), antes = '0x' + (bloco - 3024000n).toString(16);
+  const hora = async b => Number(BigInt((await rpc('eth_getBlockByNumber', [b, false])).timestamp));
+  const dias = (await hora('0x' + bloco.toString(16)) - await hora(antes)) / 86400;
   const r = {};
   for (const fee of [500, 3000]) {
     const p = E.pools[fee].end, ler = async (sel, b) => uint(palavras(await rpc('eth_call', [{ to: p, data: sel }, b]))[0]);
     const d0 = await ler('0xf3058399', 'latest') - await ler('0xf3058399', antes);
     const d1 = await ler('0x46141319', 'latest') - await ler('0x46141319', antes);
-    r[fee] = (Number(d0) / 2 ** 128 / 1e18 * E.eth + Number(d1) / 2 ** 128 / 1e6) / 7; // US$ por unidade de liquidez por dia
+    r[fee] = (Number(d0) / 2 ** 128 / 1e18 * E.eth + Number(d1) / 2 ** 128 / 1e6) / dias; // US$ por unidade de liquidez por dia
   }
   E.rend = { quando: Date.now(), r };
 }
@@ -197,7 +200,8 @@ async function blocoDeAbertura(id) {
   const topo = Number(BigInt(await rpc('eth_blockNumber', [])));
   let passo = 50000, lo = topo - passo;
   while (lo > 0 && await existe(lo)) { // volta até antes de a posição existir
-    passo *= 2; if (passo > 2600000) throw new Error('posição de mais de 30 dias'); lo = Math.max(0, topo - passo);
+    passo *= 2; if (passo > 13000000) throw new Error('posição de mais de 30 dias'); // 30 dias de blocos de 0,2 s
+    lo = Math.max(0, topo - passo);
   }
   let hi = topo;
   while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (await existe(m)) hi = m; else lo = m; }
