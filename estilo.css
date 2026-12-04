@@ -138,7 +138,7 @@ legend{font-weight:600; margin-bottom:8px; padding:0}
 .fx .n::before{content:attr(data-r); display:none}
 .fx-cab{display:grid; grid-template-columns:1fr repeat(3, 6.75rem); gap:12px; padding:0 14px 6px 44px; color:var(--suave); font-size:.75rem}
 .fx-cab span:nth-child(n+2){text-align:right}
-.campo{display:grid; gap:4px; margin-bottom:12px}
+.campo{display:grid; gap:6px; margin-bottom:12px; align-content:start}
 .campo input{font:inherit; font-size:16px; padding:10px 12px; min-height:44px; border:1px solid var(--fio); border-radius:8px; background:var(--sup); color:var(--tinta); width:100%}
 .dois{display:grid; grid-template-columns:1fr 1fr; gap:12px}
 
@@ -190,3 +190,7 @@ footer{margin-top:20px; font-size:.8125rem; color:var(--suave)}
 }
 @media (prefers-reduced-motion: reduce){ *{transition:none!important; animation:none!important} }
 .sub{font-size:.8125rem; color:var(--suave); font-weight:500; margin:18px 0 4px}
+.campo label{font-weight:500}
+.tem{display:flex; justify-content:space-between; align-items:flex-start; gap:8px; font-size:.8125rem}
+.tem span{min-width:0}
+button.mini{min-height:32px; padding:4px 10px; font-size:.8125rem; flex:none}

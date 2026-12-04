@@ -438,14 +438,23 @@ function desenharPosicoes() {
   }).join('') + desenharFechadas();
   posicionar(el);
 }
-function desenharSaldos() {
-  const el = $('saldos');
-  if (!E.saldo) { el.innerHTML = '<p class="suave">Conecte a carteira para ver o saldo disponível.</p>'; return; }
+// o saldo fica embaixo de cada campo, para saber quanto pôr de cada lado
+function livres() {
+  if (!E.saldo) return null;
   const eth = deUnidade(E.saldo.eth, 18), weth = deUnidade(E.saldo.weth, 18), usdc = deUnidade(E.saldo.usdc, 6);
-  el.innerHTML = `<div class="linha"><span>Disponível na Base</span><b>${fmtQ(eth)} ETH, ${fmtQ(weth)} WETH e ${fmtQ(usdc)} USDC</b></div>`;
-  if (!$('qEth').dataset.mexido) $('qEth').value = fmtQ(Math.max(0, eth - RESERVA_ETH) + weth).replace(/\s/g, '');
-  if (!$('qUsdc').dataset.mexido) $('qUsdc').value = fmt(usdc, 2);
+  return { eth, weth, usdc, ethUsavel: Math.max(0, eth - RESERVA_ETH) + weth };
 }
+function desenharSaldos() {
+  const L = livres();
+  document.querySelectorAll('[data-max]').forEach(b => b.disabled = !L);
+  if (!L) { $('temEth').textContent = 'Conecte a carteira para ver o seu saldo.'; $('temUsdc').textContent = ''; return; }
+  const usado = id => lerNum($(id).value);
+  $('temEth').textContent = `Saldo: ${fmtQ(L.ethUsavel)} ETH (${usd(L.ethUsavel * E.eth)}), já sem a reserva. O do campo vale ${usd(usado('qEth') * E.eth)}.`;
+  $('temUsdc').textContent = `Saldo: ${fmt(L.usdc, 2)} USDC.`;
+  if (!$('qEth').dataset.mexido) $('qEth').value = fmtQ(L.ethUsavel).replace(/\s/g, '');
+  if (!$('qUsdc').dataset.mexido) $('qUsdc').value = fmt(L.usdc, 2);
+}
+
 // cada faixa já traz os seus números: rende por dia, dias dentro e perda na beirada
 function desenharFaixas(V) {
   const fee = +document.querySelector('input[name=pool]:checked').value, p = E.pools[fee] ? E.pools[fee].preco : E.eth;
@@ -868,12 +877,14 @@ function ligar() {
     const r = await Notification.requestPermission();
     $('btnAvisos').textContent = r === 'granted' ? 'Avisos ligados nesta aba' : 'Avisos recusados pelo navegador';
   };
-  document.addEventListener('input', ev => { if (ev.target.id === 'qEth' || ev.target.id === 'qUsdc') { ev.target.dataset.mexido = '1'; desenharPlano(); } });
+  document.addEventListener('input', ev => { if (ev.target.id === 'qEth' || ev.target.id === 'qUsdc') { ev.target.dataset.mexido = '1'; desenharSaldos(); desenharPlano(); } });
   document.addEventListener('change', ev => { if (ev.target.name === 'pool' || ev.target.name === 'faixa') { desenharPlano(); desenharGrafico(); } });
   let espera; window.addEventListener('resize', () => { clearTimeout(espera); espera = setTimeout(desenharGrafico, 150); });
   document.addEventListener('click', ev => {
     const b = ev.target.closest('button'); if (!b) return;
     if (b.id === 'btnAbrir') { acaoAbrir(); return; }
+    if (b.dataset.max) { const L = livres(); if (!L) return; const c = b.dataset.max === 'eth' ? $('qEth') : $('qUsdc');
+      c.value = b.dataset.max === 'eth' ? fmtQ(L.ethUsavel).replace(/\s/g, '') : fmt(L.usdc, 2); c.dataset.mexido = '1'; desenharSaldos(); desenharPlano(); return; }
     const art = b.closest('.posicao'); if (!art || !b.dataset.acao) return;
     const x = E.posicoes.find(p => String(p.id) === art.dataset.id), alvo = art.querySelector('.fluxo');
     if (b.dataset.acao === 'coletar') acaoColetar(x, alvo);

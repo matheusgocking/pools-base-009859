@@ -10,8 +10,8 @@
 <meta name="color-scheme" content="dark">
 <title>Pools na Base</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="estilo.css?v=11">
-<script src="app.js?v=11" defer></script>
+<link rel="stylesheet" href="estilo.css?v=12">
+<script src="app.js?v=12" defer></script>
 </head>
 <body>
 <header class="topo">
@@ -43,7 +43,6 @@
 
   <section id="abrir" aria-labelledby="tAbrir">
     <h2 id="tAbrir">Abrir uma posição ETH com USDC</h2>
-    <div id="saldos" class="peq"></div>
     <fieldset>
       <legend>Pool</legend>
       <div class="escolhas" id="escolhaPool">
@@ -58,8 +57,10 @@
       <div id="comoLer"></div>
     </fieldset>
     <div class="dois">
-      <label class="campo"><span>ETH a usar</span><input id="qEth" inputmode="decimal" autocomplete="off"></label>
-      <label class="campo"><span>USDC a usar</span><input id="qUsdc" inputmode="decimal" autocomplete="off"></label>
+      <div class="campo"><label for="qEth">ETH a usar</label><input id="qEth" inputmode="decimal" autocomplete="off" aria-describedby="temEth">
+        <div class="tem"><span id="temEth" class="suave"></span><button type="button" class="mini" data-max="eth">Usar tudo</button></div></div>
+      <div class="campo"><label for="qUsdc">USDC a usar</label><input id="qUsdc" inputmode="decimal" autocomplete="off" aria-describedby="temUsdc">
+        <div class="tem"><span id="temUsdc" class="suave"></span><button type="button" class="mini" data-max="usdc">Usar tudo</button></div></div>
     </div>
     <p class="suave peq">Fica sempre uma reserva de 0,0015 ETH na carteira para pagar as taxas da rede.</p>
     <div id="plano"></div>
@@ -82,7 +83,7 @@
   </section>
 
   <footer>
-    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 11, de 04/12/2026.</span>
+    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 12, de 04/12/2026.</span>
   </footer>
 </main>
 </body>
