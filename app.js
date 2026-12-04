@@ -301,9 +301,39 @@ function desenharMercado() {
   const p5 = E.pools[500];
   const desvio = p5 && E.eth ? p5.preco / E.eth - 1 : NaN;
   const ok = Math.abs(desvio) <= DESVIO_MAX;
+  const dias = E.velas ? E.velas.dias : [];
+  const varia = dias.length > 1 ? E.eth / dias[0].fecha - 1 : NaN;
   $('mercado').innerHTML = `
-    <div class="linha"><span>ETH agora</span><b>${usd(E.eth)} <span class="suave">(${brl(E.eth * E.usdBrl)})</span></b></div>
-    <div class="linha"><span>Preço na pool de 0,05%</span><b>${usd(p5 && p5.preco)} <span class="${ok ? 'ok' : 'alerta'}">${ok ? 'confere com a Coinbase' : 'longe da Coinbase: ações bloqueadas'}</span></b></div>`;
+    <div class="graf-cab"><p class="rot">ETH agora${dias.length ? `, últimos ${dias.length} dias` : ''}</p>${Number.isFinite(varia) ? `<span class="peq ${varia >= 0 ? 'ok' : 'alerta'}">${varia >= 0 ? '+' : '−'}${fmt(Math.abs(varia) * 100, 0)}% em ${dias.length} dias</span>` : ''}</div>
+    <div class="preco">${usd(E.eth)}</div>
+    <p class="preco-sub">${brl(E.eth * E.usdBrl)}. Na pool de 0,05%: ${usd(p5 && p5.preco)}, <span class="${ok ? 'ok' : 'alerta'}">${ok ? 'confere com a Coinbase' : 'longe da Coinbase: ações bloqueadas'}</span>.</p>
+    <svg class="grafico" id="grafico" role="img" aria-label="Preço do ETH nos últimos dias, com a faixa escolhida"></svg>
+    <p class="legenda" id="legendaGraf"></p>`;
+  desenharGrafico();
+}
+// a linha do ETH dia a dia, com a faixa marcada embaixo pintada por cima: dá para ver em quais dias o preço ficou dentro
+function desenharGrafico() {
+  const svg = $('grafico'); if (!svg || !E.velas) return;
+  const dias = E.velas.dias, W = Math.max(svg.clientWidth || 520, 240), H = 190, dir = 46, base = 20;
+  const fee = +((document.querySelector('input[name=pool]:checked') || {}).value || 500);
+  const f = FAIXAS.find(x => x.id === ((document.querySelector('input[name=faixa]:checked') || {}).value || 'media')) || FAIXAS[1];
+  const P = E.pools[fee] ? E.pools[fee].preco : E.eth, c = E.pools[fee] ? compararFaixa(fee, f, 100) : null;
+  const pa = c ? c.pa : P * (1 - f.r), pb = c ? c.pb : P * (1 + f.r); // as mesmas beiradas do plano (arredondadas como a Uniswap)
+  const vals = dias.map(d => d.fecha).concat([E.eth]);
+  let lo = Math.min(pa, ...vals), hi = Math.max(pb, ...vals); const m = (hi - lo) * 0.06; lo -= m; hi += m;
+  const x = i => i * (W - dir) / (vals.length - 1), y = v => 6 + (hi - v) / (hi - lo) * (H - base - 6);
+  const rot = v => fmt(v, 0);
+  const dataTxt = t => new Date(t * 1000).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  const pontos = vals.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' ');
+  const topoTxt = Math.max(...vals);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = `<rect class="banda-g" x="0" y="${y(pb)}" width="${W - dir}" height="${y(pa) - y(pb)}"/>
+    <polyline class="linha-g" points="${pontos}"/>
+    <circle class="ponto" cx="${x(vals.length - 1)}" cy="${y(E.eth)}" r="3.5"/>
+    <text x="${W - dir + 6}" y="${y(pb) + 4}">${rot(pb)}</text><text x="${W - dir + 6}" y="${y(pa) + 4}">${rot(pa)}</text>
+    ${y(topoTxt) < y(pb) - 14 ? `<text x="${W - dir + 6}" y="${y(topoTxt) + 4}">${rot(topoTxt)}</text>` : ''}
+    <text x="0" y="${H - 4}">${dataTxt(dias[0].t)}</text><text x="${W - dir}" y="${H - 4}" text-anchor="end">hoje</text>`;
+  $('legendaGraf').textContent = `A faixa pintada é a ${f.nome.toLowerCase()} (${fmt(f.r * 100, 0)}% para cada lado) marcada em "Abrir uma posição", de ${usd(pa)} a ${usd(pb)}, em volta do preço de hoje.`;
 }
 function regua(x) {
   const lo = Math.min(x.pa, x.p) , hi = Math.max(x.pb, x.p), m = (hi - lo) * 0.25 || x.p * 0.05;
@@ -318,7 +348,7 @@ function regua(x) {
 }
 // a política de segurança da página proíbe estilo escrito no HTML; as posições entram por aqui
 function posicionar(raiz) {
-  raiz.querySelectorAll('[data-esq]').forEach(el => { el.style.left = el.dataset.esq; if (el.dataset.larg) el.style.width = el.dataset.larg; });
+  raiz.querySelectorAll('[data-esq], [data-larg]').forEach(el => { if (el.dataset.esq) el.style.left = el.dataset.esq; if (el.dataset.larg) el.style.width = el.dataset.larg; });
 }
 const sinal = v => (v >= 0 ? '+' : '−') + usd(Math.abs(v));
 function balanco(r, fechada) {
@@ -353,17 +383,29 @@ function balanco(r, fechada) {
     <p class="peq">${frase1} ${frase2}${frase3}</p>
   </div>`;
 }
+// fechadas: uma linha cada; o detalhe abre ao tocar
 function desenharFechadas() {
   if (!E.fechadas || !E.fechadas.length) return '';
-  return '<h3 class="sub">Posições fechadas</h3>' + E.fechadas.map(x => `<article class="posicao fechada">
-    <div class="cab"><h3>${esc(x.i0.sim)} com ${esc(x.i1.sim)}, taxa ${fmt(x.fee / 10000, 2)}%</h3><span class="suave peq">posição nº ${x.id}, fechada</span></div>
-    ${balanco(x.res, true)}
-  </article>`).join('');
+  const pct = v => (v >= 0 ? '+' : '−') + fmt(Math.abs(v) * 100, 1) + '%';
+  return `<h3 class="sub">Fechadas</h3>` + E.fechadas.map(x => {
+    const r = x.res, quando = new Date(r.quando).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    return `<details class="fechada"><summary>
+      <span>Nº ${x.id}, ${esc(x.i0.sim)} com ${esc(x.i1.sim)} ${fmt(x.fee / 10000, 2)}%</span><b class="${r.resultado >= 0 ? 'ok' : 'alerta'}">${sinal(r.resultado)} (${pct(r.roi)})</b>
+      <small>${quando}: colocou ${usd(r.posto)}, voltou ${usd(r.total)}</small><small>taxas ${usd(r.taxas)}</small>
+    </summary>${balanco(r, true)}</details>`;
+  }).join('');
+}
+// as fechadas numa frase só
+function fraseFechadas() {
+  const f = E.fechadas || []; if (!f.length) return '';
+  const res = f.reduce((a, x) => a + x.res.resultado, 0), tx = f.reduce((a, x) => a + x.res.taxas, 0);
+  const qual = f.length === 1 ? 'A que você fechou deu' : `As ${f.length} que você fechou deram`;
+  return ` ${qual} <b class="${res >= 0 ? 'ok' : 'alerta'}">${sinal(res)}</b> no total, com ${usd(tx)} de taxas ganhas.`;
 }
 function desenharPosicoes() {
   const el = $('posicoes');
   if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver as suas posições na Uniswap.</p>'; return; }
-  if (!E.posicoes.length) { el.innerHTML = '<p>Nenhuma posição aberta na Uniswap v3 da Base. Para abrir uma, use a parte de baixo da página.</p>' + desenharFechadas(); return; }
+  if (!E.posicoes.length) { el.innerHTML = `<p class="frase">Nenhuma aberta agora.${fraseFechadas() || ' Para abrir uma, use "Abrir uma posição".'}</p>` + desenharFechadas(); return; }
   el.innerHTML = E.posicoes.map(x => {
     const s0 = x.i0.sim, s1 = x.i1.sim;
     const v = valorUsd(s0, x.a0) + valorUsd(s1, x.a1), vt = valorUsd(s0, x.taxa0) + valorUsd(s1, x.taxa1);
@@ -404,10 +446,19 @@ function desenharSaldos() {
   if (!$('qEth').dataset.mexido) $('qEth').value = fmtQ(Math.max(0, eth - RESERVA_ETH) + weth).replace(/\s/g, '');
   if (!$('qUsdc').dataset.mexido) $('qUsdc').value = fmt(usdc, 2);
 }
-function desenharFaixas() {
+// cada faixa já traz os seus números: rende por dia, dias dentro e perda na beirada
+function desenharFaixas(V) {
   const fee = +document.querySelector('input[name=pool]:checked').value, p = E.pools[fee] ? E.pools[fee].preco : E.eth;
   const atual = (document.querySelector('input[name=faixa]:checked') || {}).value || 'media';
-  $('escolhaFaixa').innerHTML = FAIXAS.map(f => `<label><input type="radio" name="faixa" value="${f.id}" ${f.id === atual ? 'checked' : ''}><span><b>${f.nome}, ${fmt(f.r * 100, 0)}% para cada lado</b>${p ? ` <span class="suave">(de ${usd(p * (1 - f.r))} a ${usd(p * (1 + f.r))})</span>` : ''}<br><span class="suave peq">${f.txt}</span></span></label>`).join('');
+  const conta = E.pools[fee] && E.rend;
+  if (V === undefined) { const pl = planejar(); V = pl && pl.V >= 5 ? pl.V : 100; }
+  $('escolhaFaixa').innerHTML = (conta ? '<div class="fx-cab"><span>Faixa</span><span>Rende por dia</span><span>Dias dentro</span><span>Perda na beirada</span></div>' : '') +
+    FAIXAS.map(f => {
+      const c = conta ? compararFaixa(fee, f, V) : null;
+      const pa = c ? c.pa : p * (1 - f.r), pb = c ? c.pb : p * (1 + f.r);
+      const nums = c ? `<span class="n" data-r="Rende por dia">${usd(c.porDia)}</span><span class="n" data-r="Dias dentro">${Number.isFinite(c.dentro) ? `${c.dentro} de ${c.nDias}` : '—'}</span><span class="n" data-r="Perda na beirada">${usd(c.perda)}</span>` : '';
+      return `<label><input type="radio" name="faixa" value="${f.id}" ${f.id === atual ? 'checked' : ''}><span class="fx"><span><b>${f.nome}, ${fmt(f.r * 100, 0)}%</b><small>${p ? `US$ ${fmt(pa, 0)} a ${fmt(pb, 0)}` : ''}</small></span>${nums}</span></label>`;
+    }).join('');
 }
 
 // ---------- comparar as faixas, em palavras simples ----------
@@ -430,35 +481,24 @@ function compararFaixa(fee, f, V) {
 function desenharComparacao(pl) {
   const el = $('comparar'); if (!el) return;
   const fee = +document.querySelector('input[name=pool]:checked').value;
-  if (!E.pools[fee] || !E.rend) { el.innerHTML = ''; return; }
+  if (!E.pools[fee] || !E.rend) { el.innerHTML = ''; $('comoLer').innerHTML = ''; desenharFaixas(100); return; }
   const meu = pl && pl.V >= 5, V = meu ? pl.V : 100;
-  const linhas = FAIXAS.map(f => {
-    const c = compararFaixa(fee, f, V);
-    return `<div class="faixa-card">
-      <p class="faixa-nome"><b>${f.nome}, ${fmt(f.r * 100, 0)}% para cada lado</b> <span class="suave">(de ${usd(c.pa)} a ${usd(c.pb)})</span></p>
-      <div class="linha"><span>Quanto rende por dia, enquanto o preço estiver dentro</span><b>${usd(c.porDia)} <span class="suave">(${brl(c.porDia * E.usdBrl)})</span></b></div>
-      <div class="linha"><span>Em quantos dos últimos ${c.nDias} dias o ETH passou o dia inteiro dentro de uma faixa assim</span><b>${Number.isFinite(c.dentro) ? `${c.dentro} de ${c.nDias}` : 'sem dado'}</b></div>
-      <div class="linha"><span>Quanto você fica atrás de ter só guardado, se o preço bater na beirada</span><b>${usd(c.perda)} <span class="suave">(${brl(c.perda * E.usdBrl)})</span></b></div>
-    </div>`;
-  }).join('');
+  desenharFaixas(V);
   const c7 = compararFaixa(fee, FAIXAS[1], V);
   const mes = Number.isFinite(c7.porDia30) && c7.porDia > 0 ? c7.porDia30 / c7.porDia - 1 : NaN;
   const trocaTxt = meu && pl.troca && pl.troca.de === 'ETH' && pl.eth > 0
     ? `<li>Para a faixa marcada, o app troca cerca de <b>${fmt(pl.troca.q / pl.eth * 100, 0)}% do seu ETH por USDC</b> antes de abrir, porque a posição precisa das duas moedas. Na prática, você fica com menos ETH: se ele subir, você ganha menos do que ganharia só guardando.</li>` : '';
-  el.innerHTML = `
-    <h3 class="sub">Comparar as faixas</h3>
-    <p class="peq">Contas ${meu ? `para os ${usd(V)} que você pôs nos campos abaixo` : 'para cada US$ 100 colocados'}, na pool de ${fee === 500 ? '0,05%' : '0,3%'}, com o que ela pagou nos últimos 7 dias.</p>
-    ${linhas}
-    <p class="peq"><b>Como ler.</b></p>
+  el.innerHTML = `<p class="peq suave">Contas ${meu ? `para os ${usd(V)} dos campos abaixo` : 'para cada US$ 100 colocados'}, na pool de ${fee === 500 ? '0,05%' : '0,3%'}. Números do passado, não promessa.</p>`;
+  $('comoLer').innerHTML = `<details class="extra"><summary>Como ler esses números</summary>
     <ul class="peq leitura">
       <li><b>Faixa</b> são os preços do ETH entre os quais a posição trabalha. Faixa estreita concentra o dinheiro: rende mais por dia, mas o preço sai dela mais fácil, e fora dela não rende nada.</li>
-      <li><b>Passou o dia inteiro dentro</b> mostra a chance real de deixar só por hoje: se o número é baixo, o mais provável é a posição parar de render antes de o dia acabar.</li>
-      <li><b>Ficar atrás de ter guardado</b> é a perda de quando o preço chega na beirada: a posição vira toda ETH (se caiu) ou toda USDC (se subiu), e isso vale menos do que as moedas que você tinha antes. As taxas ganhas precisam cobrir isso para valer a pena.</li>
+      <li><b>Rende por dia</b> é o que a pool pagou nos últimos 7 dias, só enquanto o preço ficasse dentro.</li>
+      <li><b>Dias dentro</b> conta em quantos dos últimos ${E.velas ? E.velas.dias.length : 30} dias o ETH passou o dia inteiro dentro de uma faixa assim: se o número é baixo, o mais provável é a posição parar de render antes de o dia acabar.</li>
+      <li><b>Perda na beirada</b> é quanto você fica atrás de ter só guardado se o preço chegar na beirada: a posição vira toda ETH (se caiu) ou toda USDC (se subiu), e isso vale menos do que as moedas que você tinha antes. As taxas precisam cobrir isso para valer a pena.</li>
       ${E.velas ? `<li>O preço do ETH mexeu, em média, <b>${fmt(E.velas.mexeDia * 100, 1)}% por dia</b> nos últimos 90 dias. Na faixa média, isso dá cerca de <b>${usd(E.velas.mexeDia * V * (1 - c7.fracUsdc))} para cima ou para baixo num dia</b> só pelo preço, contra ${usd(c7.porDia)} de taxas.</li>` : ''}
       ${Number.isFinite(mes) ? `<li>Os últimos 7 dias pagaram ${mes < 0 ? 'mais' : 'menos'} que o normal: na média dos últimos ${fmt(E.rend.dias30, 0)} dias, as taxas foram <b>${fmt(Math.abs(mes) * 100, 0)}% ${mes < 0 ? 'menores' : 'maiores'}</b> do que as mostradas aqui.</li>` : ''}
       ${trocaTxt}
-    </ul>
-    <p class="suave peq">Números do passado, não promessa. A escolha da faixa e de quanto colocar é sua.</p>`;
+    </ul><p class="suave peq">A escolha da faixa e de quanto colocar é sua.</p></details>`;
 }
 
 // ---------- plano de abertura ----------
@@ -502,8 +542,8 @@ function desenharPlano() {
       ${Number.isFinite(pl.porDia) ? `<p>Rendimento esperado: cerca de <b>${usd(pl.porDia)} por dia</b> (${brl(pl.porDia * E.usdBrl)}), ou ${fmt(pl.porDia * 365 / pl.V * 100, 0)}% ao ano, pela média das taxas desta pool nos últimos 7 dias e só enquanto o preço ficar na faixa.</p>` : ''}
       <p class="suave peq">Se o ETH sair dessa faixa, a posição para de render e vira uma moeda só: toda ETH se cair, toda USDC se subir. Essa perda não entra no rendimento acima.</p>
     </div>
-    <p class="peq">Serão ${passos.length} assinaturas na MetaMask, uma por vez:</p>
-    <ol class="passos">${passos.map(p => `<li>${p}</li>`).join('')}</ol>
+    <details class="ver-passos extra"><summary>Ver os ${passos.length} passos que você vai assinar na MetaMask, um por vez</summary>
+    <ol class="passos">${passos.map(p => `<li>${p}</li>`).join('')}</ol></details>
     <div class="acoes"><button class="principal" id="btnAbrir" ${E.soLeitura || !E.conta ? 'disabled' : ''}>Começar a abrir a posição</button></div>
     <div class="fluxo" id="fluxoAbrir"></div>`;
 }
@@ -750,19 +790,23 @@ function desenharTudo() {
   if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver o total de tudo o que você tem.</p>'; return; }
   if (!E.tudo) { el.innerHTML = '<p class="suave">Lendo as redes…</p>'; return; }
   const T = E.tudo, valeMostrar = x => x.v >= 0.01 || x.semQ;
-  const total = T.redes.reduce((a, r) => a + r.moedas.reduce((b, x) => b + (x.v || 0), 0), 0);
-  const blocos = T.redes.map(r => {
-    const sub = r.moedas.reduce((a, x) => a + (x.v || 0), 0), vis = r.moedas.filter(valeMostrar);
-    return `<details class="rede"><summary><span>${esc(r.nome)}</span><b>${usd(sub)}<span class="suave">${brl(sub * E.usdBrl)}</span></b></summary>
+  const soma = r => r.moedas.reduce((a, x) => a + (x.v || 0), 0);
+  const total = T.redes.reduce((a, r) => a + soma(r), 0);
+  const redes = T.redes.map((r, i) => ({ ...r, sub: soma(r), cor: 'c' + (i + 1) }));
+  const barra = total > 0 ? `<div class="barra" role="img" aria-label="Quanto está em cada rede">${redes.map(r => `<i class="${r.cor}" data-larg="${(r.sub / total * 100).toFixed(2)}%"></i>`).join('')}</div>` : '';
+  const blocos = redes.map(r => {
+    const vis = r.moedas.filter(valeMostrar);
+    return `<details class="rede"><summary><span><i class="${r.cor}"></i>${esc(r.nome)}</span><b>${usd(r.sub)}</b></summary>
       ${vis.length ? vis.map(x => `<div class="linha"><span>${esc(x.sim)}${x.nome ? `<br><span class="suave peq">${esc(x.nome)}</span>` : ''}</span><b>${usd(x.v)}${x.semQ ? '' : `<span class="suave">${fmtQ(x.q)} ${esc(x.sim)}</span>`}</b></div>`).join('') : '<p class="suave peq">Nada que valha mais de um centavo.</p>'}
     </details>`;
   }).join('');
-  const faltaSol = T.sol ? '' : `<form class="sol" id="formSol"><label class="campo"><span>Endereço da Solana (Phantom), para somar também</span><input id="campoSol" autocomplete="off" spellcheck="false"></label><button type="submit">Guardar neste navegador</button></form>`;
-  el.innerHTML = `<div class="total"><span>Total</span><b>${usd(total)}</b><span class="suave">${brl(total * E.usdBrl)}, com o dólar a ${brl(E.usdBrl)}</span></div>
-    ${blocos}
+  const faltaSol = T.sol ? '' : `<details class="extra"><summary>Somar a Solana também</summary><form class="sol" id="formSol"><label class="campo"><span class="peq">Endereço da Solana (Phantom). Fica guardado só neste navegador.</span><input id="campoSol" autocomplete="off" spellcheck="false"></label><button type="submit">Guardar e somar</button></form></details>`;
+  el.innerHTML = `<div class="total"><b>${usd(total)}</b><span class="suave">${brl(total * E.usdBrl)}, com o dólar a ${brl(E.usdBrl)}</span></div>
+    ${barra}${blocos}
     ${T.erros.length ? `<p class="alerta peq">Não consegui ler ${T.erros.join(' e ')} agora; o total está sem ${T.erros.length === 1 ? 'ela' : 'elas'}. Tento de novo em 5 minutos.</p>` : ''}
     ${faltaSol}
-    <p class="suave peq">Só o que está nas carteiras, lido direto de cada rede. A Binance não entra. Moedas fora da lista do app (como os tokens de golpe que aparecem sozinhos na carteira) não contam. Preços: Coinbase e GeckoTerminal.</p>`;
+    <details class="extra"><summary>De onde vêm esses números</summary><p class="suave peq">Só o que está nas carteiras, lido direto de cada rede, com a pool da Uniswap e as taxas dela. A Binance não entra. Moedas fora da lista do app (como os tokens de golpe que aparecem sozinhos na carteira) não contam. Preços: Coinbase e GeckoTerminal.</p></details>`;
+  posicionar(el);
   const f = $('formSol');
   if (f) f.onsubmit = ev => { ev.preventDefault(); const v = $('campoSol').value.trim();
     if (!solValido(v)) { $('campoSol').setCustomValidity('Esse não parece um endereço da Solana.'); $('campoSol').reportValidity(); return; }
@@ -778,6 +822,7 @@ async function atualizar() {
     await lerCoinbase(); await lerPools(); desenharMercado(); if (!E.fluxoAtivo) desenharFaixas();
     await lerRendimento().catch(() => {}); // sem histórico na rede, o plano sai sem a estimativa
     await lerVelas().catch(() => {}); // sem a Coinbase, a comparação sai sem os dias dentro da faixa
+    desenharMercado();
     if (E.conta) {
       await lerSaldos();
       E.posicoes = await lerPosicoes();
@@ -799,7 +844,7 @@ function avisarSeSaiu() {
   }
 }
 function mostrarConta() {
-  $('conta').textContent = E.conta ? (E.soLeitura ? 'Só leitura: ' : 'Conectada: ') + curto(E.conta) + ', rede Base.' : 'Carteira não conectada.';
+  $('conta').textContent = E.conta ? curto(E.conta) + (E.soLeitura ? ', só leitura' : ', conectada') + ' na rede Base.' : 'Carteira não conectada.';
   $('btnConectar').hidden = !!E.conta && !E.soLeitura;
 }
 async function conectar() {
@@ -824,7 +869,8 @@ function ligar() {
     $('btnAvisos').textContent = r === 'granted' ? 'Avisos ligados nesta aba' : 'Avisos recusados pelo navegador';
   };
   document.addEventListener('input', ev => { if (ev.target.id === 'qEth' || ev.target.id === 'qUsdc') { ev.target.dataset.mexido = '1'; desenharPlano(); } });
-  document.addEventListener('change', ev => { if (ev.target.name === 'pool') { desenharFaixas(); desenharPlano(); } if (ev.target.name === 'faixa') desenharPlano(); });
+  document.addEventListener('change', ev => { if (ev.target.name === 'pool' || ev.target.name === 'faixa') { desenharPlano(); desenharGrafico(); } });
+  let espera; window.addEventListener('resize', () => { clearTimeout(espera); espera = setTimeout(desenharGrafico, 150); });
   document.addEventListener('click', ev => {
     const b = ev.target.closest('button'); if (!b) return;
     if (b.id === 'btnAbrir') { acaoAbrir(); return; }
