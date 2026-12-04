@@ -9,8 +9,8 @@
 <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
 <title>Pools na Base</title>
-<link rel="stylesheet" href="estilo.css?v=9">
-<script src="app.js?v=9" defer></script>
+<link rel="stylesheet" href="estilo.css?v=10">
+<script src="app.js?v=10" defer></script>
 </head>
 <body>
 <main>
@@ -19,7 +19,8 @@
       <h1 translate="no">Pools na Base</h1>
       <div class="conta" id="conta">Carteira não conectada.</div>
     </div>
-    <button class="principal" id="btnConectar">Conectar a MetaMask</button>
+    <div class="acoes-topo"><a class="botao" href="carteira.html">Carteira completa</a>
+    <button class="principal" id="btnConectar">Conectar a MetaMask</button></div>
   </header>
 
   <section id="mercado" aria-live="polite">
@@ -73,14 +74,14 @@
         <li>Antes de abrir a MetaMask, o app simula a transação na rede. Se a simulação falhar, nada é enviado.</li>
         <li>Quem recebe é sempre a carteira conectada. A rede precisa ser a Base (8453), conferida de novo antes de cada assinatura.</li>
         <li>Trocas e depósitos têm limite de variação de preço (0,5% na troca, 1% na posição) e prazo de 10 minutos. Se o preço da pool se afastar mais de 1,5% do preço da Coinbase, o app bloqueia as ações, porque pode ser manipulação.</li>
-        <li>O app não tem servidor, não guarda nada seu e não usa código de terceiros: são três arquivos que dá para ler no GitHub. A chave da carteira nunca passa por ele; cada passo é você quem confirma na MetaMask.</li>
+        <li>O app não tem servidor, não guarda nada seu e não usa código de terceiros: esta página são três arquivos que dá para ler no GitHub. A Carteira completa é outra página: usa o login do Google para ler o seu caderno no Drive e não monta transação nenhuma. A chave da carteira nunca passa por ele; cada passo é você quem confirma na MetaMask.</li>
         <li>Na MetaMask, recuse se o contrato mostrado não for o que o passo diz, se pedir permissão ilimitada ou se pedir para enviar moeda para outro endereço.</li>
       </ul>
     </details>
   </section>
 
   <footer>
-    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 9, de 04/12/2026.</span>
+    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 10, de 04/12/2026.</span>
   </footer>
 </main>
 </body>

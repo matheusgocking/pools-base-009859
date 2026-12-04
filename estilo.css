@@ -130,3 +130,7 @@ details.rede .linha{padding-left:1em}
 details.rede b .suave, details.rede summary b .suave{display:block; font-weight:400; font-size:.8125rem}
 form.sol{display:grid; gap:8px; margin:14px 0 4px}
 @media (prefers-reduced-motion: reduce){details.rede summary > span::before{transition:none}}
+
+.acoes-topo{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+a.botao{display:inline-flex; align-items:center; min-height:44px; padding:8px 16px; border-radius:8px; border:1px solid var(--fio); background:var(--papel); color:var(--tinta); text-decoration:none}
+a.botao:focus-visible{outline:2px solid var(--destaque); outline-offset:2px}
