@@ -448,11 +448,12 @@ function desenharSaldos() {
   const L = livres();
   document.querySelectorAll('[data-max]').forEach(b => b.disabled = !L);
   if (!L) { $('temEth').textContent = 'Conecte a carteira para ver o seu saldo.'; $('temUsdc').textContent = ''; return; }
-  const usado = id => lerNum($(id).value);
-  $('temEth').textContent = `Saldo: ${fmtQ(L.ethUsavel)} ETH (${usd(L.ethUsavel * E.eth)}), já sem a reserva. O do campo vale ${usd(usado('qEth') * E.eth)}.`;
-  $('temUsdc').textContent = `Saldo: ${fmt(L.usdc, 2)} USDC.`;
   if (!$('qEth').dataset.mexido) $('qEth').value = fmtQ(L.ethUsavel).replace(/\s/g, '');
   if (!$('qUsdc').dataset.mexido) $('qUsdc').value = fmt(L.usdc, 2);
+  const usado = id => lerNum($(id).value);
+  $('temEth').textContent = `Saldo: ${fmtQ(L.ethUsavel)} ETH (${usd(L.ethUsavel * E.eth)}), já sem a reserva de 0,0015 ETH para as taxas da rede. O do campo vale ${usd(usado('qEth') * E.eth)}.`;
+  $('temUsdc').textContent = `Saldo: ${fmt(L.usdc, 2)} USDC.`;
+
 }
 
 // cada faixa já traz os seus números: rende por dia, dias dentro e perda na beirada
