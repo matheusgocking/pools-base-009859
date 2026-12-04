@@ -333,6 +333,13 @@ function balanco(r, fechada) {
     ? `Comparado a ter guardado as moedas na carteira até hoje, a pool ficou ${usd(vsGuardar)} à frente.`
     : `Comparado a ter guardado as moedas na carteira até hoje, a pool ficou ${usd(-vsGuardar)} atrás: as taxas não cobriram o efeito da mudança de preço.`;
   const sinalPct = v => (v >= 0 ? '+' : '−') + fmt(Math.abs(v) * 100, 1) + '%';
+  // em reais o resultado mistura duas coisas: o que a pool fez (em dólar) e o quanto o dólar mudou desde o depósito
+  let frase3 = '';
+  if (!fechada && Number.isFinite(r.resultadoBrl) && r.posto > 0) {
+    const dEntao = r.postoBrl / r.posto, daPool = r.resultado * E.usdBrl, doDolar = r.resultadoBrl - daPool;
+    const sb = v => (v >= 0 ? '+' : '−') + brl(Math.abs(v));
+    frase3 = ` Em reais o número é outro porque o dólar foi de ${brl(dEntao)} para ${brl(E.usdBrl)}: dos ${sb(r.resultadoBrl)}, ${sb(daPool)} vêm da pool e ${sb(doDolar)} só da mudança do dólar.`;
+  }
   return `<div class="balanco">
     <p class="suave peq">${fechada ? `Aberta em ${quando}.` : `Desde a abertura, em ${quando} (há ${tempo}).`}</p>
     <div class="linha"><span>Você colocou</span><b>${usd(r.posto)}</b></div>
@@ -343,7 +350,7 @@ function balanco(r, fechada) {
     <div class="linha"><span>Resultado</span><b class="${r.resultado >= 0 ? 'ok' : 'alerta'}">${sinal(r.resultado)} (${sinalPct(r.roi)})</b></div>
     ${Number.isFinite(r.resultadoBrl) ? `<div class="linha"><span>Resultado em reais</span><b class="${r.resultadoBrl >= 0 ? 'ok' : 'alerta'}">${r.resultadoBrl >= 0 ? '+' : '−'}${brl(Math.abs(r.resultadoBrl))} (${sinalPct(r.resultadoBrl / r.postoBrl)})</b></div>` : ''}
     <div class="linha"><span>Se tivesse guardado até hoje</span><b>${usd(r.guardado)}</b></div>
-    <p class="peq">${frase1} ${frase2}</p>
+    <p class="peq">${frase1} ${frase2}${frase3}</p>
   </div>`;
 }
 function desenharFechadas() {
