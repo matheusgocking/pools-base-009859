@@ -669,6 +669,107 @@ function acaoAbrir() {
   rodarPassos($('fluxoAbrir'), passos, () => { $('qEth').dataset.mexido = ''; $('qUsdc').dataset.mexido = ''; });
 }
 
+// ---------- a carteira toda: saldos lidos direto de cada rede ----------
+// Lista fechada de moedas: token que não está aqui (os "airdrops" de golpe, por exemplo) não entra no total.
+// Contratos conferidos no explorador de cada rede e na GeckoTerminal em 04/12/2026.
+const OUTRAS = {
+  bsc: { nome: 'BNB Chain', rpc: 'https://bsc-rpc.publicnode.com', nativo: { sim: 'BNB', gt: '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c' }, gt: 'bsc',
+    tokens: [{ c: '0xc748673057861a797275cd8a068abb95a902e8de', sim: 'BabyDoge', d: 9 }] },
+  pulsechain: { nome: 'PulseChain', rpc: 'https://rpc.pulsechain.com', nativo: { sim: 'PLS', gt: '0xa1077a294dde1b09bb078844df40758a5d0f9a27' }, gt: 'pulsechain',
+    tokens: [
+      { c: '0x02dcdd04e3f455d838cd1249292c58f3b79e3c3c', sim: 'ETH', nome: 'ETH trazido do Ethereum', d: 18 },
+      { c: '0x15d38573d2feeb82e7ad5187ab8c1d52810b1f07', sim: 'USDC', nome: 'USDC trazido do Ethereum', d: 6 },
+      { c: '0x0cb6f5a34ad42ec934882a05265a7d5f59b51a2f', sim: 'USDT', nome: 'USDT trazido do Ethereum', d: 6 },
+      { c: '0xefd766ccb38eaf1dfd701853bfce31359239f305', sim: 'DAI', nome: 'DAI trazido do Ethereum', d: 18 },
+      { c: '0x6b175474e89094c44da98b954eedeac495271d0f', sim: 'pDAI', nome: 'cópia do DAI feita na criação da PulseChain', d: 18 },
+    ] },
+};
+const SOL_MOEDAS = { SOL: { sim: 'SOL' }, EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { sim: 'USDC', usd: 1 }, Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { sim: 'USDT', usd: 1 } };
+const SOL_CHAVE = 'pools-endereco-solana';
+const solValido = s => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s || '');
+function enderecoSol() {
+  const q = new URLSearchParams(location.search).get('sol');
+  if (solValido(q)) return q;
+  try { const s = localStorage.getItem(SOL_CHAVE); return solValido(s) ? s : ''; } catch (e) { return ''; }
+}
+async function rpcEm(url, corpo) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function lerOutraRede(id) {
+  const R = OUTRAS[id], eu = h64(E.conta);
+  const pedidos = [{ jsonrpc: '2.0', id: 0, method: 'eth_getBalance', params: [E.conta, 'latest'] },
+    ...R.tokens.map((t, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'eth_call', params: [{ to: t.c, data: S.balanceOf + eu }, 'latest'] }))];
+  const resp = await rpcEm(R.rpc, pedidos);
+  if (!Array.isArray(resp) || resp.some(x => x.error)) throw new Error('resposta inesperada');
+  const por = {}; resp.forEach(x => por[x.id] = x.result && x.result !== '0x' ? BigInt(x.result) : 0n);
+  return [{ sim: R.nativo.sim, q: deUnidade(por[0], 18), gt: R.nativo.gt },
+    ...R.tokens.map((t, i) => ({ sim: t.sim, nome: t.nome, q: deUnidade(por[i + 1], t.d), gt: t.c }))];
+}
+async function lerSolana(end) {
+  const j = await (await fetch('https://lite-api.jup.ag/ultra/v1/balances/' + end)).json();
+  if (!j || typeof j !== 'object' || Array.isArray(j) || j.error) throw new Error('resposta inesperada');
+  return Object.entries(SOL_MOEDAS).map(([m, info]) => ({ sim: info.sim, q: +((j[m] || {}).uiAmount || 0), usd: info.usd }));
+}
+async function precosGecko(rede, enderecos) { // preço em dólar de cada contrato, pela GeckoTerminal
+  const j = await (await fetch(`https://api.geckoterminal.com/api/v2/networks/${rede}/tokens/multi/${enderecos.join(',')}`, { headers: { accept: 'application/json' } })).json();
+  const out = {}; for (const t of (j && j.data) || []) out[t.attributes.address.toLowerCase()] = +t.attributes.price_usd || 0;
+  return out;
+}
+async function lerTudo() {
+  if (!E.conta) { E.tudo = null; return; }
+  const redes = [], erros = [];
+  // Base: carteira (já lida) e as posições abertas na Uniswap, com as taxas ainda não coletadas
+  if (E.saldo) {
+    const naPool = E.posicoes.reduce((a, x) => a + valorUsd(x.i0.sim, x.a0 + x.taxa0) + valorUsd(x.i1.sim, x.a1 + x.taxa1), 0);
+    redes.push({ nome: 'Base', moedas: [
+      { sim: 'Na pool da Uniswap', nome: E.posicoes.length === 1 ? '1 posição aberta, com as taxas' : `${E.posicoes.length} posições abertas, com as taxas`, v: naPool, semQ: true },
+      { sim: 'ETH', q: deUnidade(E.saldo.eth, 18) + deUnidade(E.saldo.weth, 18), v: (deUnidade(E.saldo.eth, 18) + deUnidade(E.saldo.weth, 18)) * E.eth },
+      { sim: 'USDC', q: deUnidade(E.saldo.usdc, 6), v: deUnidade(E.saldo.usdc, 6) },
+    ] });
+  }
+  for (const id of ['pulsechain', 'bsc']) {
+    try {
+      const m = await lerOutraRede(id), p = await precosGecko(OUTRAS[id].gt, m.map(x => x.gt));
+      redes.push({ nome: OUTRAS[id].nome, moedas: m.map(x => ({ ...x, v: x.q * (p[x.gt] || 0), semPreco: !(p[x.gt] > 0) })) });
+    } catch (e) { erros.push(OUTRAS[id].nome); }
+  }
+  const sol = enderecoSol();
+  if (sol) {
+    try {
+      const m = await lerSolana(sol);
+      const pSol = parseFloat((await (await fetch('https://api.coinbase.com/v2/prices/SOL-USD/spot')).json()).data.amount);
+      redes.push({ nome: 'Solana', moedas: m.map(x => ({ ...x, v: x.q * (x.usd || pSol) })) });
+    } catch (e) { erros.push('Solana'); }
+  }
+  E.tudo = { redes, erros, sol: !!sol, quando: Date.now() };
+}
+function desenharTudo() {
+  const el = $('tudo'); if (!el) return;
+  if (!E.conta) { el.innerHTML = '<p class="suave">Conecte a carteira para ver o total de tudo o que você tem.</p>'; return; }
+  if (!E.tudo) { el.innerHTML = '<p class="suave">Lendo as redes…</p>'; return; }
+  const T = E.tudo, valeMostrar = x => x.v >= 0.01 || x.semQ;
+  const total = T.redes.reduce((a, r) => a + r.moedas.reduce((b, x) => b + (x.v || 0), 0), 0);
+  const blocos = T.redes.map(r => {
+    const sub = r.moedas.reduce((a, x) => a + (x.v || 0), 0), vis = r.moedas.filter(valeMostrar);
+    return `<details class="rede"><summary><span>${esc(r.nome)}</span><b>${usd(sub)}<span class="suave">${brl(sub * E.usdBrl)}</span></b></summary>
+      ${vis.length ? vis.map(x => `<div class="linha"><span>${esc(x.sim)}${x.nome ? `<br><span class="suave peq">${esc(x.nome)}</span>` : ''}</span><b>${usd(x.v)}${x.semQ ? '' : `<span class="suave">${fmtQ(x.q)} ${esc(x.sim)}</span>`}</b></div>`).join('') : '<p class="suave peq">Nada que valha mais de um centavo.</p>'}
+    </details>`;
+  }).join('');
+  const faltaSol = T.sol ? '' : `<form class="sol" id="formSol"><label class="campo"><span>Endereço da Solana (Phantom), para somar também</span><input id="campoSol" autocomplete="off" spellcheck="false"></label><button type="submit">Guardar neste navegador</button></form>`;
+  el.innerHTML = `<div class="total"><span>Total</span><b>${usd(total)}</b><span class="suave">${brl(total * E.usdBrl)}, com o dólar a ${brl(E.usdBrl)}</span></div>
+    ${blocos}
+    ${T.erros.length ? `<p class="alerta peq">Não consegui ler ${T.erros.join(' e ')} agora; o total está sem ${T.erros.length === 1 ? 'ela' : 'elas'}. Tento de novo em 5 minutos.</p>` : ''}
+    ${faltaSol}
+    <p class="suave peq">Só o que está nas carteiras, lido direto de cada rede. A Binance não entra. Moedas fora da lista do app (como os tokens de golpe que aparecem sozinhos na carteira) não contam. Preços: Coinbase e GeckoTerminal.</p>`;
+  const f = $('formSol');
+  if (f) f.onsubmit = ev => { ev.preventDefault(); const v = $('campoSol').value.trim();
+    if (!solValido(v)) { $('campoSol').setCustomValidity('Esse não parece um endereço da Solana.'); $('campoSol').reportValidity(); return; }
+    try { localStorage.setItem(SOL_CHAVE, v); } catch (e) {}
+    E.tudo = null; desenharTudo(); lerTudo().then(desenharTudo); };
+}
+
 // ---------- ciclo ----------
 let lendo = false;
 async function atualizar() {
@@ -681,7 +782,8 @@ async function atualizar() {
       await lerSaldos();
       E.posicoes = await lerPosicoes();
       avisarSeSaiu();
-    }
+      desenharTudo(); await lerTudo().catch(() => {}); desenharTudo();
+    } else desenharTudo();
     if (!E.fluxoAtivo) { desenharPosicoes(); desenharSaldos(); desenharPlano(); } // não apaga passos em andamento
     $('ultima').textContent = 'Última leitura às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '. A página relê sozinha a cada 5 minutos enquanto estiver aberta.';
   } catch (e) {

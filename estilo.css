@@ -115,3 +115,18 @@ footer{margin-top:24px; font-size:.8125rem; color:var(--suave)}
   .faixa-card .linha > span:first-child{max-width:none}
   .faixa-card .linha b{text-align:left}
 }
+
+/* a carteira toda */
+.total{display:grid; gap:2px; padding:4px 0 14px}
+.total > span:first-child{color:var(--suave); font-size:.875rem}
+.total b{font-size:2rem; font-weight:650; letter-spacing:-.01em; font-variant-numeric:tabular-nums}
+details.rede{border-top:1px solid var(--fio)}
+details.rede summary{display:flex; justify-content:space-between; gap:12px; padding:12px 0; cursor:pointer; list-style:none}
+details.rede summary::-webkit-details-marker{display:none}
+details.rede summary > span::before{content:"›"; display:inline-block; width:1em; color:var(--suave); transition:transform .15s}
+details.rede[open] summary > span::before{transform:rotate(90deg)}
+details.rede summary b{font-weight:600; text-align:right; font-variant-numeric:tabular-nums}
+details.rede .linha{padding-left:1em}
+details.rede b .suave, details.rede summary b .suave{display:block; font-weight:400; font-size:.8125rem}
+form.sol{display:grid; gap:8px; margin:14px 0 4px}
+@media (prefers-reduced-motion: reduce){details.rede summary > span::before{transition:none}}

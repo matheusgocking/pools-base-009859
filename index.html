@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://base-rpc.publicnode.com https://mainnet.base.org https://api.coinbase.com https://api.exchange.coinbase.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://base-rpc.publicnode.com https://mainnet.base.org https://api.coinbase.com https://api.exchange.coinbase.com https://bsc-rpc.publicnode.com https://rpc.pulsechain.com https://lite-api.jup.ag https://api.geckoterminal.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
 <title>Pools na Base</title>
-<link rel="stylesheet" href="estilo.css?v=8">
-<script src="app.js?v=8" defer></script>
+<link rel="stylesheet" href="estilo.css?v=9">
+<script src="app.js?v=9" defer></script>
 </head>
 <body>
 <main>
@@ -24,6 +24,11 @@
 
   <section id="mercado" aria-live="polite">
     <p class="suave">Lendo o preço do ETH…</p>
+  </section>
+
+  <section>
+    <h2>Tudo o que você tem</h2>
+    <div id="tudo"><p class="suave">Conecte a carteira para ver o total de tudo o que você tem.</p></div>
   </section>
 
   <section>
@@ -75,7 +80,7 @@
   </section>
 
   <footer>
-    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 8, de 04/12/2026.</span>
+    Endereços: <a href="https://developers.uniswap.org/docs/protocols/v3/deployments/v3-base-deployments" rel="noopener noreferrer" target="_blank">Uniswap na Base</a> e <a href="https://developers.circle.com/stablecoins/usdc-contract-addresses" rel="noopener noreferrer" target="_blank">USDC da Circle</a>. Preços: a própria pool e a Coinbase. <span class="versao">Versão 9, de 04/12/2026.</span>
   </footer>
 </main>
 </body>
